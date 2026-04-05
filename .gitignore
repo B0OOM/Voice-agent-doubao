@@ -1,0 +1,12 @@
+config.local.json
+frontend/dist
+frontend/node_modules
+backend/tmp
+backend/*.exe
+temp-rtc-aigc-demo
+.idea/
+docs/代码导读.md
+*.log
+*.obj
+stdout
+sse-dump.txt
