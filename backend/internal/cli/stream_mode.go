@@ -359,10 +359,14 @@ func (r *terminalRenderer) renderState(state *model.TranslationState) {
 			continue
 		}
 		r.printedLogIDs[item.ID] = struct{}{}
-		if !shouldPrintTerminalLog(item.Level) {
+		if !shouldPrintTerminalLog(item.Level) && !shouldPrintInfoTerminalLog(item.Message) {
 			continue
 		}
 		r.finishLiveLine()
+		if strings.TrimSpace(item.Detail) != "" {
+			fmt.Printf("[log:%s] %s: %s\n", item.Level, item.Message, item.Detail)
+			continue
+		}
 		fmt.Printf("[log:%s] %s\n", item.Level, item.Message)
 	}
 	if state.PartialSubtitle == "" && state.PartialTranslation == "" {
@@ -471,5 +475,24 @@ func languageNameZh(code string, fallback string) string {
 }
 
 func shouldPrintTerminalLog(level string) bool {
-	return strings.ToLower(strings.TrimSpace(level)) != "info"
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	return normalized != "info"
+}
+
+func shouldPrintInfoTerminalLog(message string) bool {
+	switch strings.ToLower(strings.TrimSpace(message)) {
+	case "first remote audio frame received",
+		"remote audio state changed",
+		"audio subscribe state changed",
+		"remote user joined",
+		"remote user left",
+		"remote user publish audio",
+		"explicit subscribe audio",
+		"set audio scenario",
+		"set playback volume",
+		"set remote room playback volume":
+		return true
+	default:
+		return false
+	}
 }

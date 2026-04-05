@@ -1,13 +1,12 @@
 # Voice Agent Realtime Translation
 
 一个基于 Vue 3、TailwindCSS、Gin 和 Go 的实时语音翻译 Demo。  
-现在 RTC 已统一下沉到本地 Windows native helper，前端和终端都只负责展示与控制；后端负责任务编排、会话流广播和火山 OpenAPI 调用，并支持中/日/英/西四种语言互相翻译。
+现在 RTC 已统一下沉到本地 native helper，前端和终端都只负责展示与控制；后端负责任务编排、会话流广播和火山 OpenAPI 调用，并支持中/日/英/西四种语言互相翻译。
 
 ## 文档导航
 
 - [设计文档](./docs/设计文档.md)
 - [使用文档](./docs/使用文档.md)
-- [代码导读](./docs/代码导读.md)
 
 ## 项目结构
 
@@ -20,7 +19,7 @@ voice-agent/
 │  │  ├─ httpapi/            # HTTP 路由与错误响应
 │  │  ├─ logging/            # 敏感信息脱敏
 │  │  ├─ model/              # 接口与事件模型
-│  │  ├─ nativertc/          # Windows 原生 RTC helper 管理与 TLV 解析
+│  │  ├─ nativertc/          # Linux / Windows RTC helper 管理与 TLV 解析
 │  │  ├─ session/            # 会话状态归并与 SSE 广播
 │  │  ├─ rtc/                # RTC Token 生成
 │  │  ├─ transcript/         # 本地音频文件转录
@@ -28,7 +27,7 @@ voice-agent/
 │  │  ├─ translation/        # 语言映射、ASR/TTS 选择、提示词
 │  │  └─ voicechat/          # 火山 StartVoiceChat / StopVoiceChat 调用
 │  ├─ cmd/                   # mini-tmk-agent CLI
-│  ├─ native/rtc_helper/     # Windows RTC helper 源码与构建脚本
+│  ├─ native/rtc_helper/     # Linux / Windows RTC helper 源码与构建脚本
 │  └─ main.go                # 可选的纯服务入口
 ├─ docs/                     # 设计与使用文档
 ├─ frontend/                 # Vue 3 + TailwindCSS 前端
@@ -44,7 +43,10 @@ voice-agent/
 ## 快速启动
 
 1. 在仓库根目录准备 `config.local.json`，按真实火山配置填写参数。
-2. 如果你要使用当前这套 native RTC 路径，请确保项目根目录下存在 Windows SDK 目录 `VolcEngineRTC_Windows_*`，并且本机装有 Visual Studio C++ Build Tools。
+2. 如果你要使用当前这套 native RTC 路径：
+   - Linux / WSL 默认优先查找 `VolcengineRTC_QuickStart_Linux_Terminal_*`
+   - Windows 默认优先查找 `VolcEngineRTC_Windows_*`
+   - 也可以通过 `config.local.json` 里的 `rtcRuntime` 或 CLI 参数 `--rtc-runtime` 指定 `auto / linux / windows`
 3. 启动后端：
 
 ```bash
@@ -55,25 +57,25 @@ go run .
 也可以直接用 CLI 只启动后端服务：
 
 ```bash
-mini-tmk-agent serve
+./mini-tmk-agent.sh serve
 ```
 
 如果你想启动一整套交互式会话，可以这样跑：
 
 ```bash
-mini-tmk-agent stream --source-lang zh --target-lang en --ui terminal
+./mini-tmk-agent.sh stream --source-lang zh --target-lang en --ui terminal
 ```
 
 如果你想把本地音频文件转录成文本文件，可以这样跑：
 
 ```bash
-mini-tmk-agent transcript --file .\demo.wav --output .\demo.txt
+./mini-tmk-agent.sh transcript --file ./demo.wav --output ./demo.txt
 ```
 
 或者打开 Web 工作台：
 
 ```bash
-mini-tmk-agent stream --source-lang zh --target-lang en --ui web
+./mini-tmk-agent.sh stream --source-lang zh --target-lang en --ui web
 ```
 
 当前支持的语言代码：
@@ -118,13 +120,20 @@ npm install
 npm run dev
 ```
 
-默认情况下，前端会把 `/api` 代理到 `http://localhost:18091`。页面不再直接接入 RTC，而是通过 SSE 消费后端统一广播的会话状态。
+默认情况下，前端会把 `/api` 代理到 `http://localhost:8090`。页面不再直接接入 RTC，而是通过 SSE 消费后端统一广播的会话状态。
 
 仓库已经移除了旧的“前端直连 RTC”链路：
 
 - 浏览器不再请求 `/api/rtc/token`
 - 浏览器不再向 `/api/voice-chat/events` 回传字幕
-- RTC SDK 只保留在本地 Windows native helper 中
+- RTC SDK 只保留在本地 native helper 中
+
+## Linux / WSL 现状
+
+- Windows helper 已验证可正常收远端音频并播放。
+- WSL 下的 Linux helper 已验证可以编译、启动、进房、收字幕，也能看到 AI 用户发布音频并订阅成功。
+- 但在当前 WSL 环境里，Linux helper 没有稳定收到 `first remote audio frame received`，因此远端音频播放暂不可靠。
+- 如果你要验证 Linux 路径，建议优先使用真 Ubuntu 机器，而不是把 WSL 结果直接等同于 Linux 真机结论。
 
 ## AIVAD 开关
 

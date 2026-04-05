@@ -3,6 +3,8 @@ frontend/dist
 frontend/node_modules
 backend/tmp
 backend/*.exe
+backend/native/rtc_helper/rtc_helper.exe
+backend/native/rtc_helper/rtc_helper
 temp-rtc-aigc-demo
 .idea/
 docs/代码导读.md
@@ -10,3 +12,6 @@ docs/代码导读.md
 *.obj
 stdout
 sse-dump.txt
+VolcengineRTC_QuickStart_Linux_Terminal_*
+demo.txt
+test.wav

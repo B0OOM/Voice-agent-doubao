@@ -210,6 +210,10 @@ public:
 
 class RoomHandler final : public IRTCRoomEventHandler {
 public:
+    void BindRoom(IRTCRoom* room) {
+        room_ = room;
+    }
+
     void onRoomStateChanged(const char* room_id, const char* uid, int state, const char* extra_info) override {
         if (state == 0) {
             std::ostringstream payload;
@@ -246,6 +250,50 @@ public:
         emit_binary_message("user", uid, message, size);
     }
 
+    void onUserJoined(const UserInfo& user_info) override {
+        emit_log("info", "remote user joined", user_info.uid ? user_info.uid : "");
+    }
+
+    void onUserLeave(const char* uid, UserOfflineReason reason) override {
+        std::ostringstream detail;
+        detail << "user=" << (uid ? uid : "") << ", reason=" << static_cast<int>(reason);
+        emit_log("info", "remote user left", detail.str());
+    }
+
+    void onUserPublishStreamAudio(const char* stream_id, const StreamInfo& stream_info, bool is_publish) override {
+        std::ostringstream detail;
+        detail << "stream=" << (stream_id ? stream_id : "")
+               << ", user=" << (stream_info.user_id ? stream_info.user_id : "")
+               << ", room=" << (stream_info.room_id ? stream_info.room_id : "")
+               << ", publish=" << (is_publish ? "true" : "false");
+        emit_log("info", "remote user publish audio", detail.str());
+
+        if (room_ == nullptr || stream_id == nullptr || std::strlen(stream_id) == 0) {
+            return;
+        }
+
+        const int subscribe_result = room_->subscribeStreamAudio(stream_id, is_publish);
+        std::ostringstream subscribe_detail;
+        subscribe_detail << "stream=" << stream_id
+                         << ", user=" << (stream_info.user_id ? stream_info.user_id : "")
+                         << ", subscribe=" << (is_publish ? "true" : "false")
+                         << ", result=" << subscribe_result;
+        if (subscribe_result == 0) {
+            emit_log("info", "explicit subscribe audio", subscribe_detail.str());
+            return;
+        }
+        emit_log("warn", "explicit subscribe audio failed", subscribe_detail.str());
+    }
+
+    void onUserPublishStreamVideo(const char* stream_id, const StreamInfo& stream_info, bool is_publish) override {
+        std::ostringstream detail;
+        detail << "stream=" << (stream_id ? stream_id : "")
+               << ", user=" << (stream_info.user_id ? stream_info.user_id : "")
+               << ", room=" << (stream_info.room_id ? stream_info.room_id : "")
+               << ", publish=" << (is_publish ? "true" : "false");
+        emit_log("info", "remote user publish video", detail.str());
+    }
+
     void onSubtitleStateChanged(SubtitleState state, SubtitleErrorCode error_code, const char* error_message) override {
         std::ostringstream detail;
         detail << "state=" << static_cast<int>(state) << ", code=" << static_cast<int>(error_code);
@@ -254,6 +302,19 @@ public:
         }
         emit_log("info", "subtitle state changed", detail.str());
     }
+
+    void onAudioSubscribeStateChanged(const char* stream_id, const StreamInfo& stream_info,
+                                      SubscribeState state, SubscribeStateChangeReason reason) override {
+        std::ostringstream detail;
+        detail << "stream=" << (stream_id ? stream_id : "")
+               << ", user=" << (stream_info.user_id ? stream_info.user_id : "")
+               << ", state=" << static_cast<int>(state)
+               << ", reason=" << static_cast<int>(reason);
+        emit_log("info", "audio subscribe state changed", detail.str());
+    }
+
+private:
+    IRTCRoom* room_ = nullptr;
 };
 
 class NativeSession {
@@ -271,6 +332,20 @@ public:
             return false;
         }
 
+        const int audio_scenario_result = engine_->setAudioScenario(kAudioScenarioTypeAiClient);
+        if (audio_scenario_result != 0) {
+            emit_log("warn", "set audio scenario failed", std::to_string(audio_scenario_result));
+        } else {
+            emit_log("info", "set audio scenario", "ai_client");
+        }
+
+        const int playback_volume_result = engine_->setPlaybackVolume(400);
+        if (playback_volume_result != 0) {
+            emit_log("warn", "set playback volume failed", std::to_string(playback_volume_result));
+        } else {
+            emit_log("info", "set playback volume", "volume=400");
+        }
+
         room_ = engine_->createRTCRoom(options_.room_id.c_str());
         if (room_ == nullptr) {
             emit_error("create rtc room failed");
@@ -281,6 +356,7 @@ public:
             emit_error("set room event handler failed");
             return false;
         }
+        room_handler_.BindRoom(room_);
 
         UserInfo user_info;
         user_info.uid = options_.user_id.c_str();
@@ -319,6 +395,13 @@ public:
         if (publish_result != 0) {
             emit_error("publish audio stream failed", std::to_string(publish_result));
             return false;
+        }
+
+        const int remote_room_volume_result = room_->setRemoteRoomAudioPlaybackVolume(400);
+        if (remote_room_volume_result != 0) {
+            emit_log("warn", "set remote room playback volume failed", std::to_string(remote_room_volume_result));
+        } else {
+            emit_log("info", "set remote room playback volume", "volume=400");
         }
 
         emit_log("info", "native rtc helper started");

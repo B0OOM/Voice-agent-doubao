@@ -20,7 +20,7 @@ func repoRoot() (string, error) {
 	return root, nil
 }
 
-func helperSourcePath() (string, error) {
+func helperSourcePath(target helperTarget) (string, error) {
 	root, err := repoRoot()
 	if err != nil {
 		return "", err
@@ -28,46 +28,89 @@ func helperSourcePath() (string, error) {
 	return filepath.Join(root, "backend", "native", "rtc_helper", "rtc_helper.cpp"), nil
 }
 
-func helperBuildScriptPath() (string, error) {
+func helperBuildScriptPath(target helperTarget) (string, error) {
 	root, err := repoRoot()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, "backend", "native", "rtc_helper", "build.bat"), nil
+	switch target.runtime {
+	case "linux":
+		return filepath.Join(root, "backend", "native", "rtc_helper", "build.sh"), nil
+	case "windows":
+		return filepath.Join(root, "backend", "native", "rtc_helper", "build.bat"), nil
+	default:
+		return "", fmt.Errorf("unsupported helper target %q", target.runtime)
+	}
 }
 
-func helperBinaryPath() (string, error) {
+func helperBinaryPath(target helperTarget) (string, error) {
 	root, err := repoRoot()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, "backend", "native", "rtc_helper", "rtc_helper.exe"), nil
+	switch target.runtime {
+	case "linux":
+		return filepath.Join(root, "backend", "native", "rtc_helper", "rtc_helper"), nil
+	case "windows":
+		return filepath.Join(root, "backend", "native", "rtc_helper", "rtc_helper.exe"), nil
+	default:
+		return "", fmt.Errorf("unsupported helper target %q", target.runtime)
+	}
 }
 
-func sdkRootPath() (string, error) {
+func sdkRootPath(target helperTarget) (string, error) {
 	root, err := repoRoot()
 	if err != nil {
 		return "", err
 	}
 
-	candidates, err := filepath.Glob(filepath.Join(root, "VolcEngineRTC_Windows_*"))
-	if err != nil {
-		return "", err
-	}
-	for _, candidate := range candidates {
-		sdkRoot := filepath.Join(candidate, "VolcEngineRTC")
-		if _, err := os.Stat(filepath.Join(sdkRoot, "include", "bytertc_engine.h")); err == nil {
-			return sdkRoot, nil
+	switch target.runtime {
+	case "windows":
+		candidates, globErr := filepath.Glob(filepath.Join(root, "VolcEngineRTC_Windows_*"))
+		if globErr != nil {
+			return "", globErr
 		}
+		for _, candidate := range candidates {
+			sdkRoot := filepath.Join(candidate, "VolcEngineRTC")
+			if _, statErr := os.Stat(filepath.Join(sdkRoot, "include", "bytertc_engine.h")); statErr == nil {
+				return sdkRoot, nil
+			}
+		}
+		return "", fmt.Errorf("VolcEngineRTC Windows SDK not found under %s", root)
+	case "linux":
+		candidatePatterns := []string{
+			filepath.Join(root, "VolcengineRTC_QuickStart_Linux_Terminal_*", "QuickStart_Terminal_Demo", "third_party", "Linux", "VolcEngineRTC_x86"),
+			filepath.Join(root, "VolcengineRTC_QuickStart_Linux_Terminal_*", "QuickStart_Terminal_Demo", "third_party", "Linux", "VolcEngineRTC_arm"),
+			filepath.Join(root, "VolcEngineRTC_Linux_*"),
+		}
+		for _, pattern := range candidatePatterns {
+			candidates, globErr := filepath.Glob(pattern)
+			if globErr != nil {
+				return "", globErr
+			}
+			for _, candidate := range candidates {
+				if _, statErr := os.Stat(filepath.Join(candidate, "include", "bytertc_engine.h")); statErr == nil {
+					return candidate, nil
+				}
+			}
+		}
+		return "", fmt.Errorf("VolcEngineRTC Linux SDK not found under %s", root)
+	default:
+		return "", fmt.Errorf("unsupported helper target %q", target.runtime)
 	}
-
-	return "", fmt.Errorf("VolcEngineRTC Windows SDK not found under %s", root)
 }
 
-func sdkBinPath() (string, error) {
-	root, err := sdkRootPath()
+func sdkBinPath(target helperTarget) (string, error) {
+	root, err := sdkRootPath(target)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, "bin", "x64"), nil
+	switch target.runtime {
+	case "linux":
+		return filepath.Join(root, "lib"), nil
+	case "windows":
+		return filepath.Join(root, "bin", "x64"), nil
+	default:
+		return "", fmt.Errorf("unsupported helper target %q", target.runtime)
+	}
 }

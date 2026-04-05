@@ -14,6 +14,7 @@ import (
 
 type AppConfig struct {
 	Port              string `json:"port"`
+	RTCRuntime        string `json:"rtcRuntime"`
 	RTCAppID          string `json:"rtcAppId"`
 	RTCAppKey         string `json:"rtcAppKey"`
 	OpenAPIAccessKey  string `json:"openAPIAccessKey"`
@@ -104,7 +105,10 @@ func loadFile(path string) (*AppConfig, error) {
 
 func (c *AppConfig) applyDefaults() error {
 	if c.Port == "" {
-		c.Port = "18091"
+		c.Port = "8090"
+	}
+	if strings.TrimSpace(c.RTCRuntime) == "" {
+		c.RTCRuntime = "auto"
 	}
 	if c.OpenAPIRegion == "" {
 		c.OpenAPIRegion = "cn-north-1"
@@ -164,7 +168,7 @@ func (c *AppConfig) PublicConfig() model.ClientConfig {
 
 func (c *AppConfig) PortOrDefault() string {
 	if c.Port == "" {
-		return "18091"
+		return "8090"
 	}
 	return c.Port
 }
@@ -201,6 +205,14 @@ func (c *AppConfig) ApplyOverrides(port string, silenceTimeMS int, aiVAD *bool, 
 	c.ASRCluster = pair.Source.ASRCluster
 	c.TTSVoiceType = pair.Target.TTSVoice
 	return nil
+}
+
+func (c *AppConfig) ApplyRTCRuntimeOverride(runtime string) {
+	runtime = strings.ToLower(strings.TrimSpace(runtime))
+	if runtime == "" {
+		return
+	}
+	c.RTCRuntime = runtime
 }
 
 func (c *AppConfig) TranslationPair() (translation.Pair, error) {

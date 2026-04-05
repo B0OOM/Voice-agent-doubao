@@ -9,8 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -59,8 +57,9 @@ func NewManager(sessions *session.Manager) *Manager {
 }
 
 func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("native rtc helper is only supported on Windows")
+	target, err := resolveHelperTarget(cfg.RTCRuntime)
+	if err != nil {
+		return err
 	}
 
 	m.mu.Lock()
@@ -70,12 +69,12 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 	}
 	m.mu.Unlock()
 
-	executable, err := ensureHelperBinary()
+	executable, err := ensureHelperBinary(target)
 	if err != nil {
 		return err
 	}
 
-	sdkBin, err := sdkBinPath()
+	sdkBin, err := sdkBinPath(target)
 	if err != nil {
 		return err
 	}
@@ -91,16 +90,10 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 		return fmt.Errorf("generate rtc token failed: %w", err)
 	}
 
-	command := exec.Command(
-		executable,
-		"--app-id", cfg.RTCAppID,
-		"--room-id", cfg.RoomID,
-		"--user-id", cfg.UserID,
-		"--token", token,
-		"--source-language", cfg.SourceLanguage,
-	)
-	command.Dir = filepath.Dir(executable)
-	command.Env = withSDKBin(os.Environ(), sdkBin)
+	command, displayCommand, err := newHelperCommand(target, executable, sdkBin, cfg, token)
+	if err != nil {
+		return err
+	}
 
 	stdout, err := command.StdoutPipe()
 	if err != nil {
@@ -137,7 +130,7 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 	m.active = process
 	m.mu.Unlock()
 
-	m.appendLog(taskID, "info", "native rtc helper started", executable)
+	m.appendLog(taskID, "info", "native rtc helper started", displayCommand)
 
 	go m.consumeStdout(process, stdout)
 	go m.consumeStderr(process, stderr)
@@ -358,18 +351,18 @@ func (p *helperProcess) signalReady(err error) {
 	})
 }
 
-func ensureHelperBinary() (string, error) {
-	executable, err := helperBinaryPath()
+func ensureHelperBinary(target helperTarget) (string, error) {
+	executable, err := helperBinaryPath(target)
 	if err != nil {
 		return "", err
 	}
 
-	source, err := helperSourcePath()
+	source, err := helperSourcePath(target)
 	if err != nil {
 		return "", err
 	}
 
-	buildScript, err := helperBuildScriptPath()
+	buildScript, err := helperBuildScriptPath(target)
 	if err != nil {
 		return "", err
 	}
@@ -400,37 +393,11 @@ func ensureHelperBinary() (string, error) {
 		return executable, nil
 	}
 
-	command := exec.Command("cmd", "/c", buildScript)
-	command.Dir = filepath.Dir(buildScript)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("build native rtc helper failed: %w\n%s", err, strings.TrimSpace(string(output)))
+	if err := buildHelper(target, buildScript); err != nil {
+		return "", err
 	}
 
 	return executable, nil
-}
-
-func withSDKBin(env []string, sdkBin string) []string {
-	pathValue := ""
-	filtered := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		upper := strings.ToUpper(entry)
-		if strings.HasPrefix(upper, "PATH=") {
-			separator := strings.Index(entry, "=")
-			if separator >= 0 && separator < len(entry)-1 {
-				pathValue = entry[separator+1:]
-			}
-			continue
-		}
-		filtered = append(filtered, entry)
-	}
-
-	if pathValue == "" {
-		pathValue = os.Getenv("PATH")
-	}
-
-	filtered = append(filtered, "PATH="+sdkBin+";"+pathValue)
-	return filtered
 }
 
 func normalizeLogLevel(level string) string {

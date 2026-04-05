@@ -56,6 +56,7 @@ func runStream(args []string) error {
 
 	configPath := flags.String("config", "", "Path to config file")
 	port := flags.String("port", "", "Override backend port")
+	rtcRuntime := flags.String("rtc-runtime", "", "RTC helper runtime: auto, linux, windows")
 	silenceMS := flags.Int("silence-ms", 0, "Override ASR silence time in milliseconds")
 	aiVAD := flags.String("aivad", "", "Override ASR AIVAD, use true or false")
 	sourceLang := flags.String("source-lang", defaultSourceLang, "Source language")
@@ -66,7 +67,7 @@ func runStream(args []string) error {
 		return err
 	}
 
-	cfg, err := loadConfigWithOverrides(*configPath, *port, *silenceMS, *aiVAD, *sourceLang, *targetLang)
+	cfg, err := loadConfigWithOverrides(*configPath, *port, *rtcRuntime, *silenceMS, *aiVAD, *sourceLang, *targetLang)
 	if err != nil {
 		return err
 	}
@@ -102,6 +103,7 @@ func runServe(args []string) error {
 
 	configPath := flags.String("config", "", "Path to config file")
 	port := flags.String("port", "", "Override backend port")
+	rtcRuntime := flags.String("rtc-runtime", "", "RTC helper runtime: auto, linux, windows")
 	silenceMS := flags.Int("silence-ms", 0, "Override ASR silence time in milliseconds")
 	aiVAD := flags.String("aivad", "", "Override ASR AIVAD, use true or false")
 	sourceLang := flags.String("source-lang", defaultSourceLang, "Source language")
@@ -110,7 +112,7 @@ func runServe(args []string) error {
 		return err
 	}
 
-	cfg, err := loadConfigWithOverrides(*configPath, *port, *silenceMS, *aiVAD, *sourceLang, *targetLang)
+	cfg, err := loadConfigWithOverrides(*configPath, *port, *rtcRuntime, *silenceMS, *aiVAD, *sourceLang, *targetLang)
 	if err != nil {
 		return err
 	}
@@ -151,7 +153,7 @@ func runTranscript(args []string) error {
 		return fmt.Errorf("resolve input file path failed: %w", err)
 	}
 
-	cfg, err := loadConfigWithOverrides(*configPath, "", 0, "", "", "")
+	cfg, err := loadConfigWithOverrides(*configPath, "", "", 0, "", "", "")
 	if err != nil {
 		return err
 	}
@@ -189,6 +191,7 @@ func runShowConfig(args []string) error {
 
 	configPath := flags.String("config", "", "Path to config file")
 	port := flags.String("port", "", "Override backend port")
+	rtcRuntime := flags.String("rtc-runtime", "", "RTC helper runtime: auto, linux, windows")
 	silenceMS := flags.Int("silence-ms", 0, "Override ASR silence time in milliseconds")
 	aiVAD := flags.String("aivad", "", "Override ASR AIVAD, use true or false")
 	sourceLang := flags.String("source-lang", "", "Override source language")
@@ -197,7 +200,7 @@ func runShowConfig(args []string) error {
 		return err
 	}
 
-	cfg, err := loadConfigWithOverrides(*configPath, *port, *silenceMS, *aiVAD, *sourceLang, *targetLang)
+	cfg, err := loadConfigWithOverrides(*configPath, *port, *rtcRuntime, *silenceMS, *aiVAD, *sourceLang, *targetLang)
 	if err != nil {
 		return err
 	}
@@ -207,8 +210,9 @@ func runShowConfig(args []string) error {
 		return err
 	}
 
-		payload := map[string]any{
+	payload := map[string]any{
 		"port":              cfg.PortOrDefault(),
+		"rtcRuntime":        cfg.RTCRuntime,
 		"sourceLanguage":    pair.Source.Code,
 		"targetLanguage":    pair.Target.Code,
 		"rtcAppId":          cfg.RTCAppID,
@@ -226,12 +230,12 @@ func runShowConfig(args []string) error {
 		"llmEndpointId":     cfg.LLMEndpointID,
 		"llmHistoryLength":  cfg.LLMHistoryLength,
 		"hasRTCAppKey":      cfg.RTCAppKey != "",
-			"hasOpenAPIAK":      cfg.OpenAPIAccessKey != "",
-			"hasOpenAPISK":      cfg.OpenAPISecretKey != "",
-			"hasASRToken":       cfg.ASRAccessToken != "",
-			"hasASRAPIKey":      cfg.ASRAPIKey != "",
-			"hasTTSToken":       cfg.TTSAccessToken != "",
-		}
+		"hasOpenAPIAK":      cfg.OpenAPIAccessKey != "",
+		"hasOpenAPISK":      cfg.OpenAPISecretKey != "",
+		"hasASRToken":       cfg.ASRAccessToken != "",
+		"hasASRAPIKey":      cfg.ASRAPIKey != "",
+		"hasTTSToken":       cfg.TTSAccessToken != "",
+	}
 
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -241,7 +245,7 @@ func runShowConfig(args []string) error {
 	return nil
 }
 
-func loadConfigWithOverrides(path string, port string, silenceMS int, aiVADRaw string, sourceLang string, targetLang string) (*config.AppConfig, error) {
+func loadConfigWithOverrides(path string, port string, rtcRuntime string, silenceMS int, aiVADRaw string, sourceLang string, targetLang string) (*config.AppConfig, error) {
 	var (
 		cfg *config.AppConfig
 		err error
@@ -257,6 +261,7 @@ func loadConfigWithOverrides(path string, port string, silenceMS int, aiVADRaw s
 	}
 
 	clone := cfg.Clone()
+	clone.ApplyRTCRuntimeOverride(rtcRuntime)
 	aiVAD, err := parseOptionalBool(aiVADRaw)
 	if err != nil {
 		return nil, err

@@ -1,5 +1,6 @@
 {
-  "port": "18091",
+  "port": "8090",
+  "rtcRuntime": "auto",
   "rtcAppId": "your-rtc-app-id",
   "rtcAppKey": "your-rtc-app-key",
   "openAPIAccessKey": "your-openapi-access-key",

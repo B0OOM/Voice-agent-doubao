@@ -28,7 +28,7 @@ func TestLoadFileAcceptsLegacyNewAPIKeyField(t *testing.T) {
 	configPath := filepath.Join(tempDir, "config.json")
 
 	if err := os.WriteFile(configPath, []byte(`{
-  "port": "18091",
+  "port": "8090",
   "sourceLanguage": "en",
   "targetLanguage": "zh",
   "newApiKey": "demo-api-key"
@@ -43,5 +43,29 @@ func TestLoadFileAcceptsLegacyNewAPIKeyField(t *testing.T) {
 
 	if cfg.ASRAPIKey != "demo-api-key" {
 		t.Fatalf("expected legacy newApiKey to populate ASRAPIKey, got %q", cfg.ASRAPIKey)
+	}
+}
+
+func TestApplyDefaultsSetsRTCRuntimeAuto(t *testing.T) {
+	cfg := &AppConfig{
+		SourceLanguage: "en",
+		TargetLanguage: "zh",
+	}
+
+	if err := cfg.applyDefaults(); err != nil {
+		t.Fatalf("applyDefaults returned error: %v", err)
+	}
+
+	if cfg.RTCRuntime != "auto" {
+		t.Fatalf("expected rtc runtime default auto, got %q", cfg.RTCRuntime)
+	}
+}
+
+func TestApplyRTCRuntimeOverride(t *testing.T) {
+	cfg := &AppConfig{RTCRuntime: "auto"}
+	cfg.ApplyRTCRuntimeOverride(" WINDOWS ")
+
+	if cfg.RTCRuntime != "windows" {
+		t.Fatalf("expected normalized rtc runtime, got %q", cfg.RTCRuntime)
 	}
 }

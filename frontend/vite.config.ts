@@ -8,7 +8,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: process.env.VITE_BACKEND_PROXY ?? 'http://localhost:18091',
+        target: process.env.VITE_BACKEND_PROXY ?? 'http://localhost:8090',
         changeOrigin: true,
       },
     },
