@@ -47,6 +47,8 @@ voice-agent/
    - Linux / WSL 默认优先查找 `VolcengineRTC_QuickStart_Linux_Terminal_*`
    - Windows 默认优先查找 `VolcEngineRTC_Windows_*`
    - 也可以通过 `config.local.json` 里的 `rtcRuntime` 或 CLI 参数 `--rtc-runtime` 指定 `auto / linux / windows`
+   - SDK 不随仓库提交，请手动下载后解压到仓库根目录
+   - 官方下载入口：[VolcEngine RTC SDK 下载](https://www.volcengine.com/docs/6348/75707?lang=zh)
 3. 启动后端：
 
 ```bash
@@ -127,6 +129,11 @@ npm run dev
 - 浏览器不再请求 `/api/rtc/token`
 - 浏览器不再向 `/api/voice-chat/events` 回传字幕
 - RTC SDK 只保留在本地 native helper 中
+
+补充说明：
+
+- `VolcEngineRTC_Windows_*` 和 `VolcengineRTC_QuickStart_Linux_Terminal_*` 都属于第三方 SDK / 官方 Demo 包
+- 当前仓库不会跟踪这两类目录，首次运行前请按上面的官方下载入口手动放到仓库根目录
 
 ## Linux / WSL 现状
 
