@@ -25,54 +25,20 @@ func (m *Manager) PublishTask(eventType string, task model.TaskStatus) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	state, ok := m.states[task.TaskID]
-	if !ok {
-		newState := model.NewTranslationState()
-		state = &newState
-		m.states[task.TaskID] = state
-	}
-
-	state.Task = &model.StartTaskResponse{
-		TaskID:         task.TaskID,
-		RoomID:         task.RoomID,
-		UserID:         task.UserID,
-		AIUserID:       task.AIUserID,
-		SourceLanguage: task.SourceLanguage,
-		TargetLanguage: task.TargetLanguage,
-		Status:         task.Status,
-	}
-
-	stateCopy := cloneState(*state)
-
-	m.broadcastLocked(model.SessionEnvelope{
-		Type:      eventType,
-		Task:      cloneTask(task),
-		State:     &stateCopy,
-		Timestamp: model.NowMillis(),
+	stateCopy := m.applyStateUpdateLocked(task.TaskID, func(state *model.TranslationState) {
+		state.Task = model.TaskToStartTaskResponse(task)
 	})
+	m.broadcastStateLocked(eventType, cloneTask(task), nil, stateCopy)
 }
 
 func (m *Manager) PublishEvent(event model.NormalizedEvent) model.TranslationState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	state, ok := m.states[event.TaskID]
-	if !ok {
-		newState := model.NewTranslationState()
-		state = &newState
-		m.states[event.TaskID] = state
-	}
-
-	model.ApplyNormalizedEvent(state, event)
-	stateCopy := cloneState(*state)
-
-	m.broadcastLocked(model.SessionEnvelope{
-		Type:      "event",
-		Event:     cloneEvent(event),
-		State:     &stateCopy,
-		Timestamp: model.NowMillis(),
+	stateCopy := m.applyStateUpdateLocked(event.TaskID, func(state *model.TranslationState) {
+		model.ApplyNormalizedEvent(state, event)
 	})
-
+	m.broadcastStateLocked(model.SessionTypeEvent, nil, cloneEvent(event), stateCopy)
 	return stateCopy
 }
 
@@ -86,16 +52,10 @@ func (m *Manager) SetRTCConnected(taskID string, connected bool) model.Translati
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	state := m.ensureStateLocked(taskID)
-	state.RTCConnected = connected
-	stateCopy := cloneState(*state)
-
-	m.broadcastLocked(model.SessionEnvelope{
-		Type:      "state",
-		State:     &stateCopy,
-		Timestamp: model.NowMillis(),
+	stateCopy := m.applyStateUpdateLocked(taskID, func(state *model.TranslationState) {
+		state.RTCConnected = connected
 	})
-
+	m.broadcastStateLocked(model.SessionTypeState, nil, nil, stateCopy)
 	return stateCopy
 }
 
@@ -103,16 +63,10 @@ func (m *Manager) AppendLog(taskID string, level string, message string, detail 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	state := m.ensureStateLocked(taskID)
-	model.AppendLog(state, level, message, detail)
-	stateCopy := cloneState(*state)
-
-	m.broadcastLocked(model.SessionEnvelope{
-		Type:      "state",
-		State:     &stateCopy,
-		Timestamp: model.NowMillis(),
+	stateCopy := m.applyStateUpdateLocked(taskID, func(state *model.TranslationState) {
+		model.AppendLog(state, level, message, detail)
 	})
-
+	m.broadcastStateLocked(model.SessionTypeState, nil, nil, stateCopy)
 	return stateCopy
 }
 
@@ -120,24 +74,18 @@ func (m *Manager) SetMicState(taskID string, level int, vad int) model.Translati
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	state := m.ensureStateLocked(taskID)
-	previousBucket := micBucket(state.MicLevel)
-	previousVAD := state.MicVAD
-
-	state.MicLevel = level
-	state.MicVAD = vad
-
-	stateCopy := cloneState(*state)
-	if previousBucket == micBucket(level) && previousVAD == vad {
+	var shouldBroadcast bool
+	stateCopy := m.applyStateUpdateLocked(taskID, func(state *model.TranslationState) {
+		previousBucket := micBucket(state.MicLevel)
+		previousVAD := state.MicVAD
+		state.MicLevel = level
+		state.MicVAD = vad
+		shouldBroadcast = previousBucket != micBucket(level) || previousVAD != vad
+	})
+	if !shouldBroadcast {
 		return stateCopy
 	}
-
-	m.broadcastLocked(model.SessionEnvelope{
-		Type:      "state",
-		State:     &stateCopy,
-		Timestamp: model.NowMillis(),
-	})
-
+	m.broadcastStateLocked(model.SessionTypeState, nil, nil, stateCopy)
 	return stateCopy
 }
 
@@ -187,12 +135,29 @@ func (m *Manager) ensureStateLocked(taskID string) *model.TranslationState {
 	return &newState
 }
 
+func (m *Manager) applyStateUpdateLocked(taskID string, update func(*model.TranslationState)) model.TranslationState {
+	state := m.ensureStateLocked(taskID)
+	update(state)
+	return cloneState(*state)
+}
+
+func (m *Manager) broadcastStateLocked(envelopeType string, task *model.TaskStatus, event *model.NormalizedEvent, state model.TranslationState) {
+	stateCopy := state
+	m.broadcastLocked(model.SessionEnvelope{
+		Type:      envelopeType,
+		Task:      task,
+		Event:     event,
+		State:     &stateCopy,
+		Timestamp: model.NowMillis(),
+	})
+}
+
 func (m *Manager) snapshotLocked() []model.SessionEnvelope {
 	snapshots := make([]model.SessionEnvelope, 0, len(m.states))
 	for _, state := range m.states {
 		stateCopy := cloneState(*state)
 		snapshots = append(snapshots, model.SessionEnvelope{
-			Type:      "snapshot",
+			Type:      model.SessionTypeSnapshot,
 			State:     &stateCopy,
 			Timestamp: model.NowMillis(),
 		})

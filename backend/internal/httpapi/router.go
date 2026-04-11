@@ -29,6 +29,11 @@ type Server struct {
 	nativeRTC *nativertc.Manager
 }
 
+type startTaskPlan struct {
+	runtimeConfig *config.AppConfig
+	status        model.TaskStatus
+}
+
 type voiceChatClient interface {
 	Start(ctx context.Context, cfg *config.AppConfig, taskID string) ([]byte, error)
 	Stop(ctx context.Context, cfg *config.AppConfig, taskID string) ([]byte, error)
@@ -90,63 +95,29 @@ func (s *Server) startVoiceChat(c *gin.Context) {
 		return
 	}
 
-	pair, err := s.config.ResolveTranslationPair(request.SourceLanguage, request.TargetLanguage)
+	plan, err := s.prepareStartTask(request)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, "invalid translation language pair", err.Error())
 		return
 	}
 
-	runtimeConfig := s.config.Clone()
-	if err := runtimeConfig.ApplyOverrides("", 0, nil, pair.Source.Code, pair.Target.Code); err != nil {
-		writeError(c, http.StatusBadRequest, "invalid translation language pair", err.Error())
+	if err := s.startNativeRTC(plan.runtimeConfig, plan.status.TaskID); err != nil {
+		handleNativeRTCStartError(c, err)
 		return
 	}
 
-	taskID := uuid.NewString()
-
-	if s.nativeRTC != nil {
-		if err := s.nativeRTC.Start(runtimeConfig, taskID); err != nil {
-			if errors.Is(err, nativertc.ErrSessionBusy) {
-				writeError(c, http.StatusConflict, "native rtc session already running", err.Error())
-				return
-			}
-			writeError(c, http.StatusBadGateway, "start native rtc failed", err.Error())
-			return
-		}
-	}
-
-	if _, err := s.voiceChat.Start(c.Request.Context(), runtimeConfig, taskID); err != nil {
+	if _, err := s.voiceChat.Start(c.Request.Context(), plan.runtimeConfig, plan.status.TaskID); err != nil {
 		if s.nativeRTC != nil {
-			_ = s.nativeRTC.Stop(taskID)
+			_ = s.nativeRTC.Stop(plan.status.TaskID)
 		}
 		handleVoiceChatError(c, err)
 		return
 	}
 
-	status := model.TaskStatus{
-		TaskID:         taskID,
-		RoomID:         runtimeConfig.RoomID,
-		UserID:         runtimeConfig.UserID,
-		AIUserID:       runtimeConfig.AIUserID,
-		SourceLanguage: pair.Source.Code,
-		TargetLanguage: pair.Target.Code,
-		Status:         "running",
-	}
+	s.tasks.Save(plan.status)
+	s.publishTaskStarted(plan.status)
 
-	s.tasks.Save(status)
-	if s.sessions != nil {
-		s.sessions.PublishTask("task.started", status)
-	}
-
-	c.JSON(http.StatusOK, model.StartTaskResponse{
-		TaskID:         status.TaskID,
-		RoomID:         status.RoomID,
-		UserID:         status.UserID,
-		AIUserID:       status.AIUserID,
-		SourceLanguage: status.SourceLanguage,
-		TargetLanguage: status.TargetLanguage,
-		Status:         status.Status,
-	})
+	c.JSON(http.StatusOK, startTaskResponse(plan.status))
 }
 
 func (s *Server) stopVoiceChat(c *gin.Context) {
@@ -162,10 +133,7 @@ func (s *Server) stopVoiceChat(c *gin.Context) {
 		return
 	}
 
-	nativeErr := error(nil)
-	if s.nativeRTC != nil {
-		nativeErr = s.nativeRTC.Stop(request.TaskID)
-	}
+	nativeErr := s.stopNativeRTC(request.TaskID)
 
 	if _, err := s.voiceChat.Stop(c.Request.Context(), s.config, request.TaskID); err != nil {
 		handleVoiceChatError(c, err)
@@ -177,10 +145,7 @@ func (s *Server) stopVoiceChat(c *gin.Context) {
 	}
 
 	status.Status = "stopped"
-	if s.sessions != nil {
-		s.sessions.PublishTask("task.stopped", status)
-		s.sessions.DeleteTask(request.TaskID)
-	}
+	s.publishTaskStopped(status)
 	s.tasks.Delete(request.TaskID)
 
 	c.JSON(http.StatusOK, gin.H{"taskId": request.TaskID, "status": "stopped"})
@@ -204,6 +169,8 @@ func (s *Server) streamVoiceChat(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "streaming unsupported", nil)
 		return
 	}
+	keepAlive := time.NewTicker(20 * time.Second)
+	defer keepAlive.Stop()
 
 	for {
 		select {
@@ -218,11 +185,53 @@ func (s *Server) streamVoiceChat(c *gin.Context) {
 			}
 			c.SSEvent("session", envelope)
 			flusher.Flush()
-		case <-time.After(20 * time.Second):
+		case <-keepAlive.C:
 			_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) prepareStartTask(request model.StartTaskRequest) (startTaskPlan, error) {
+	runtimeConfig := s.config.Clone()
+	if err := runtimeConfig.ApplyOverrides("", 0, nil, request.SourceLanguage, request.TargetLanguage); err != nil {
+		return startTaskPlan{}, err
+	}
+
+	taskID := uuid.NewString()
+	return startTaskPlan{
+		runtimeConfig: runtimeConfig,
+		status:        newRunningTaskStatus(taskID, runtimeConfig),
+	}, nil
+}
+
+func (s *Server) startNativeRTC(cfg *config.AppConfig, taskID string) error {
+	if s.nativeRTC == nil {
+		return nil
+	}
+	return s.nativeRTC.Start(cfg, taskID)
+}
+
+func (s *Server) stopNativeRTC(taskID string) error {
+	if s.nativeRTC == nil {
+		return nil
+	}
+	return s.nativeRTC.Stop(taskID)
+}
+
+func (s *Server) publishTaskStarted(status model.TaskStatus) {
+	if s.sessions == nil {
+		return
+	}
+	s.sessions.PublishTask("task.started", status)
+}
+
+func (s *Server) publishTaskStopped(status model.TaskStatus) {
+	if s.sessions == nil {
+		return
+	}
+	s.sessions.PublishTask("task.stopped", status)
+	s.sessions.DeleteTask(status.TaskID)
 }
 
 func bindOptionalJSON(c *gin.Context, target any) error {
@@ -242,6 +251,14 @@ func bindOptionalJSON(c *gin.Context, target any) error {
 	return c.ShouldBindJSON(target)
 }
 
+func handleNativeRTCStartError(c *gin.Context, err error) {
+	if errors.Is(err, nativertc.ErrSessionBusy) {
+		writeError(c, http.StatusConflict, "native rtc session already running", err.Error())
+		return
+	}
+	writeError(c, http.StatusBadGateway, "start native rtc failed", err.Error())
+}
+
 func handleVoiceChatError(c *gin.Context, err error) {
 	var apiErr *voicechat.APIError
 	if errors.As(err, &apiErr) {
@@ -253,6 +270,30 @@ func handleVoiceChatError(c *gin.Context, err error) {
 	}
 
 	writeError(c, http.StatusBadGateway, "voice chat request failed", err.Error())
+}
+
+func newRunningTaskStatus(taskID string, cfg *config.AppConfig) model.TaskStatus {
+	return model.TaskStatus{
+		TaskID:         taskID,
+		RoomID:         cfg.RoomID,
+		UserID:         cfg.UserID,
+		AIUserID:       cfg.AIUserID,
+		SourceLanguage: cfg.SourceLanguage,
+		TargetLanguage: cfg.TargetLanguage,
+		Status:         "running",
+	}
+}
+
+func startTaskResponse(status model.TaskStatus) model.StartTaskResponse {
+	return model.StartTaskResponse{
+		TaskID:         status.TaskID,
+		RoomID:         status.RoomID,
+		UserID:         status.UserID,
+		AIUserID:       status.AIUserID,
+		SourceLanguage: status.SourceLanguage,
+		TargetLanguage: status.TargetLanguage,
+		Status:         status.Status,
+	}
 }
 
 func writeError(c *gin.Context, statusCode int, message string, detail any) {

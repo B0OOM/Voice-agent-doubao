@@ -20,16 +20,10 @@ type Runtime struct {
 }
 
 func NewRuntime(cfg *config.AppConfig) (*Runtime, error) {
-	pair, err := cfg.TranslationPair()
-	if err != nil {
+	cfg = cfg.Clone()
+	if err := cfg.NormalizeTranslationConfig(); err != nil {
 		return nil, fmt.Errorf("invalid translation config: %w", err)
 	}
-
-	cfg = cfg.Clone()
-	cfg.SourceLanguage = pair.Source.Code
-	cfg.TargetLanguage = pair.Target.Code
-	cfg.ASRCluster = pair.Source.ASRCluster
-	cfg.TTSVoiceType = pair.Target.TTSVoice
 
 	taskManager := task.NewManager()
 	sessionManager := session.NewManager()

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,10 +100,7 @@ func buildBrowserURL(baseURL string, options streamOptions) string {
 	query := url.Values{}
 	query.Set("sourceLang", options.source)
 	query.Set("targetLang", options.target)
-	if options.ui == "both" {
-		query.Set("view", "full")
-	}
-	if options.ui == "web" {
+	if options.ui != "terminal" {
 		query.Set("view", "full")
 	}
 	return baseURL + "/?" + query.Encode()
@@ -152,55 +150,55 @@ func openBrowser(targetURL string) error {
 }
 
 func stopTask(baseURL string, taskID string) error {
-	payload := strings.NewReader(fmt.Sprintf(`{"taskId":"%s"}`, taskID))
-	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/voice-chat/stop", payload)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode >= http.StatusBadRequest {
-		raw, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("stop task failed: %s", string(raw))
-	}
-	return nil
+	return postJSON(baseURL+"/api/voice-chat/stop", map[string]string{
+		"taskId": taskID,
+	}, nil, "stop task")
 }
 
 func startTask(baseURL string, source string, target string) (model.StartTaskResponse, error) {
-	payload := strings.NewReader(fmt.Sprintf(`{"sourceLang":"%s","targetLang":"%s"}`, source, target))
-	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/voice-chat/start", payload)
+	var result model.StartTaskResponse
+	err := postJSON(baseURL+"/api/voice-chat/start", map[string]string{
+		"sourceLang": source,
+		"targetLang": target,
+	}, &result, "start task")
 	if err != nil {
 		return model.StartTaskResponse{}, err
+	}
+
+	return result, nil
+}
+
+func postJSON(endpoint string, payload any, result any, action string) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return model.StartTaskResponse{}, err
+		return err
 	}
 	defer response.Body.Close()
 
 	raw, err := io.ReadAll(response.Body)
 	if err != nil {
-		return model.StartTaskResponse{}, err
+		return err
 	}
 
 	if response.StatusCode >= http.StatusBadRequest {
-		return model.StartTaskResponse{}, fmt.Errorf("start task failed: %s", string(raw))
+		return fmt.Errorf("%s failed: %s", action, string(raw))
+	}
+	if result == nil {
+		return nil
 	}
 
-	var result model.StartTaskResponse
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return model.StartTaskResponse{}, err
-	}
-
-	return result, nil
+	return json.Unmarshal(raw, result)
 }
 
 type terminalRenderer struct {

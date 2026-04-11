@@ -21,6 +21,12 @@ import (
 
 var ErrSessionBusy = errors.New("native rtc session already running")
 
+const (
+	helperReadyTimeout = 8 * time.Second
+	helperStopTimeout  = 5 * time.Second
+	helperKillTimeout  = 2 * time.Second
+)
+
 type Manager struct {
 	mu       sync.Mutex
 	sessions *session.Manager
@@ -62,12 +68,9 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 		return err
 	}
 
-	m.mu.Lock()
-	if m.active != nil {
-		m.mu.Unlock()
+	if m.hasActiveProcess() {
 		return ErrSessionBusy
 	}
-	m.mu.Unlock()
 
 	executable, err := ensureHelperBinary(target)
 	if err != nil {
@@ -95,40 +98,16 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 		return err
 	}
 
-	stdout, err := command.StdoutPipe()
+	process, stdout, stderr, err := startHelperProcess(command, taskID)
 	if err != nil {
-		return fmt.Errorf("prepare helper stdout failed: %w", err)
-	}
-	stderr, err := command.StderrPipe()
-	if err != nil {
-		return fmt.Errorf("prepare helper stderr failed: %w", err)
-	}
-	stdin, err := command.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("prepare helper stdin failed: %w", err)
+		return err
 	}
 
-	if err := command.Start(); err != nil {
-		return fmt.Errorf("start native rtc helper failed: %w", err)
-	}
-
-	process := &helperProcess{
-		taskID: taskID,
-		cmd:    command,
-		stdin:  stdin,
-		done:   make(chan error, 1),
-		ready:  make(chan error, 1),
-	}
-
-	m.mu.Lock()
-	if m.active != nil {
-		m.mu.Unlock()
-		_ = stdin.Close()
-		_ = command.Process.Kill()
+	if !m.trySetActive(process) {
+		_ = process.closeInput()
+		_ = process.kill()
 		return ErrSessionBusy
 	}
-	m.active = process
-	m.mu.Unlock()
 
 	m.appendLog(taskID, "info", "native rtc helper started", displayCommand)
 
@@ -136,8 +115,8 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 	go m.consumeStderr(process, stderr)
 	go m.waitForExit(process)
 
-	if err := process.waitReady(8 * time.Second); err != nil {
-		_ = process.stop(3 * time.Second)
+	if err := process.waitReady(helperReadyTimeout); err != nil {
+		_ = process.stop(helperKillTimeout + time.Second)
 		m.clearActive(process)
 		return err
 	}
@@ -146,26 +125,20 @@ func (m *Manager) Start(cfg *config.AppConfig, taskID string) error {
 }
 
 func (m *Manager) Stop(taskID string) error {
-	m.mu.Lock()
-	process := m.active
-	if process == nil || (taskID != "" && process.taskID != taskID) {
-		m.mu.Unlock()
-		return nil
-	}
-	m.mu.Unlock()
-
-	return process.stop(5 * time.Second)
-}
-
-func (m *Manager) StopAll() error {
-	m.mu.Lock()
-	process := m.active
-	m.mu.Unlock()
-
+	process := m.activeProcess(taskID)
 	if process == nil {
 		return nil
 	}
-	return process.stop(5 * time.Second)
+
+	return process.stop(helperStopTimeout)
+}
+
+func (m *Manager) StopAll() error {
+	process := m.activeProcess("")
+	if process == nil {
+		return nil
+	}
+	return process.stop(helperStopTimeout)
 }
 
 func (m *Manager) consumeStdout(process *helperProcess, reader io.Reader) {
@@ -184,7 +157,7 @@ func (m *Manager) consumeStdout(process *helperProcess, reader io.Reader) {
 			continue
 		}
 
-		m.handleHelperEvent(process, event)
+		m.dispatchHelperEvent(process, event)
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -214,30 +187,18 @@ func (m *Manager) waitForExit(process *helperProcess) {
 	err := process.cmd.Wait()
 	process.done <- err
 
-	m.setRTCConnected(process.taskID, false)
-	if err != nil {
-		m.appendLog(process.taskID, "error", "native rtc helper exited", err.Error())
-		process.signalReady(fmt.Errorf("native rtc helper exited: %w", err))
-	} else {
-		m.appendLog(process.taskID, "info", "native rtc helper exited", "")
-		process.signalReady(nil)
-	}
-
+	m.handleProcessExit(process, err)
 	m.clearActive(process)
 }
 
-func (m *Manager) handleHelperEvent(process *helperProcess, event helperEvent) {
+func (m *Manager) dispatchHelperEvent(process *helperProcess, event helperEvent) {
 	switch event.Type {
 	case "joined":
-		m.setRTCConnected(process.taskID, true)
-		m.appendLog(process.taskID, "success", "native rtc joined room", strings.TrimSpace(event.RoomID))
-		process.signalReady(nil)
+		m.handleJoinedEvent(process, event)
 	case "left":
-		m.setRTCConnected(process.taskID, false)
-		m.appendLog(process.taskID, "info", "native rtc left room", "")
+		m.handleRTCStateEvent(process.taskID, false, "info", "native rtc left room", "")
 	case "stopped":
-		m.setRTCConnected(process.taskID, false)
-		m.appendLog(process.taskID, "info", "native rtc stopped", "")
+		m.handleRTCStateEvent(process.taskID, false, "info", "native rtc stopped", "")
 	case "connection_state":
 		m.handleConnectionState(process.taskID, event.State)
 	case "log":
@@ -245,25 +206,9 @@ func (m *Manager) handleHelperEvent(process *helperProcess, event helperEvent) {
 	case "mic_level":
 		m.setMicState(process.taskID, event.LinearVolume, event.VAD)
 	case "error":
-		detail := strings.TrimSpace(event.Detail)
-		m.appendLog(process.taskID, "error", event.Message, detail)
-		if event.Message != "" {
-			if detail != "" {
-				process.signalReady(fmt.Errorf("%s: %s", event.Message, detail))
-			} else {
-				process.signalReady(errors.New(event.Message))
-			}
-		}
+		m.handleHelperError(process, event)
 	case "binary_message":
-		payload, err := base64.StdEncoding.DecodeString(event.PayloadBase64)
-		if err != nil {
-			m.appendLog(process.taskID, "error", "decode rtc binary message failed", err.Error())
-			return
-		}
-		timestamp := model.NowMillis()
-		for _, normalized := range normalizeBinaryMessage(payload, process.taskID, event.SenderUserID, timestamp) {
-			m.publishEvent(normalized)
-		}
+		m.handleBinaryMessage(process, event)
 	}
 }
 
@@ -275,6 +220,47 @@ func (m *Manager) handleConnectionState(taskID string, state int) {
 		m.setRTCConnected(taskID, false)
 	}
 	m.appendLog(taskID, "info", "native rtc connection state changed", fmt.Sprintf("%d", state))
+}
+
+func (m *Manager) handleJoinedEvent(process *helperProcess, event helperEvent) {
+	m.handleRTCStateEvent(process.taskID, true, "success", "native rtc joined room", strings.TrimSpace(event.RoomID))
+	process.signalReady(nil)
+}
+
+func (m *Manager) handleRTCStateEvent(taskID string, connected bool, level string, message string, detail string) {
+	m.setRTCConnected(taskID, connected)
+	m.appendLog(taskID, level, message, detail)
+}
+
+func (m *Manager) handleHelperError(process *helperProcess, event helperEvent) {
+	detail := strings.TrimSpace(event.Detail)
+	m.appendLog(process.taskID, "error", event.Message, detail)
+	if readyErr := helperEventError(event); readyErr != nil {
+		process.signalReady(readyErr)
+	}
+}
+
+func (m *Manager) handleBinaryMessage(process *helperProcess, event helperEvent) {
+	payload, err := base64.StdEncoding.DecodeString(event.PayloadBase64)
+	if err != nil {
+		m.appendLog(process.taskID, "error", "decode rtc binary message failed", err.Error())
+		return
+	}
+	timestamp := model.NowMillis()
+	for _, normalized := range normalizeBinaryMessage(payload, process.taskID, event.SenderUserID, timestamp) {
+		m.publishEvent(normalized)
+	}
+}
+
+func (m *Manager) handleProcessExit(process *helperProcess, err error) {
+	m.setRTCConnected(process.taskID, false)
+	if err != nil {
+		m.appendLog(process.taskID, "error", "native rtc helper exited", err.Error())
+		process.signalReady(fmt.Errorf("native rtc helper exited: %w", err))
+		return
+	}
+	m.appendLog(process.taskID, "info", "native rtc helper exited", "")
+	process.signalReady(nil)
 }
 
 func (m *Manager) publishEvent(event model.NormalizedEvent) {
@@ -313,6 +299,34 @@ func (m *Manager) clearActive(process *helperProcess) {
 	}
 }
 
+func (m *Manager) hasActiveProcess() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active != nil
+}
+
+func (m *Manager) trySetActive(process *helperProcess) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active != nil {
+		return false
+	}
+	m.active = process
+	return true
+}
+
+func (m *Manager) activeProcess(taskID string) *helperProcess {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == nil {
+		return nil
+	}
+	if taskID != "" && m.active.taskID != taskID {
+		return nil
+	}
+	return m.active
+}
+
 func (p *helperProcess) waitReady(timeout time.Duration) error {
 	select {
 	case err := <-p.ready:
@@ -323,23 +337,20 @@ func (p *helperProcess) waitReady(timeout time.Duration) error {
 }
 
 func (p *helperProcess) stop(timeout time.Duration) error {
-	if p.stdin != nil {
-		_, _ = io.WriteString(p.stdin, "stop\n")
-		_ = p.stdin.Close()
-	}
+	_ = p.closeInput()
 
 	select {
 	case err := <-p.done:
 		return err
 	case <-time.After(timeout):
-		if p.cmd.Process == nil {
+		if !p.canKill() {
 			return errors.New("native rtc helper stop timed out")
 		}
-		_ = p.cmd.Process.Kill()
+		_ = p.kill()
 		select {
 		case err := <-p.done:
 			return err
-		case <-time.After(2 * time.Second):
+		case <-time.After(helperKillTimeout):
 			return errors.New("native rtc helper kill timed out")
 		}
 	}
@@ -349,6 +360,65 @@ func (p *helperProcess) signalReady(err error) {
 	p.readyOnce.Do(func() {
 		p.ready <- err
 	})
+}
+
+func (p *helperProcess) closeInput() error {
+	if p.stdin == nil {
+		return nil
+	}
+	_, _ = io.WriteString(p.stdin, "stop\n")
+	err := p.stdin.Close()
+	p.stdin = nil
+	return err
+}
+
+func (p *helperProcess) canKill() bool {
+	return p.cmd != nil && p.cmd.Process != nil
+}
+
+func (p *helperProcess) kill() error {
+	if !p.canKill() {
+		return nil
+	}
+	return p.cmd.Process.Kill()
+}
+
+func startHelperProcess(command *exec.Cmd, taskID string) (*helperProcess, io.Reader, io.Reader, error) {
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("prepare helper stdout failed: %w", err)
+	}
+	stderr, err := command.StderrPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("prepare helper stderr failed: %w", err)
+	}
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("prepare helper stdin failed: %w", err)
+	}
+	if err := command.Start(); err != nil {
+		return nil, nil, nil, fmt.Errorf("start native rtc helper failed: %w", err)
+	}
+
+	return &helperProcess{
+		taskID: taskID,
+		cmd:    command,
+		stdin:  stdin,
+		done:   make(chan error, 1),
+		ready:  make(chan error, 1),
+	}, stdout, stderr, nil
+}
+
+func helperEventError(event helperEvent) error {
+	message := strings.TrimSpace(event.Message)
+	detail := strings.TrimSpace(event.Detail)
+	if message == "" {
+		return nil
+	}
+	if detail == "" {
+		return errors.New(message)
+	}
+	return fmt.Errorf("%s: %s", message, detail)
 }
 
 func ensureHelperBinary(target helperTarget) (string, error) {

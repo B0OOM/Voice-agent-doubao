@@ -144,16 +144,7 @@ func (c *AppConfig) applyDefaults() error {
 		c.ASRSilenceTimeMS = 800
 	}
 
-	pair, err := c.TranslationPair()
-	if err != nil {
-		return err
-	}
-
-	c.SourceLanguage = pair.Source.Code
-	c.TargetLanguage = pair.Target.Code
-	c.ASRCluster = pair.Source.ASRCluster
-	c.TTSVoiceType = pair.Target.TTSVoice
-	return nil
+	return c.NormalizeTranslationConfig()
 }
 
 func (c *AppConfig) PublicConfig() model.ClientConfig {
@@ -195,16 +186,7 @@ func (c *AppConfig) ApplyOverrides(port string, silenceTimeMS int, aiVAD *bool, 
 		c.TargetLanguage = strings.TrimSpace(targetLang)
 	}
 
-	pair, err := c.ResolveTranslationPair("", "")
-	if err != nil {
-		return err
-	}
-
-	c.SourceLanguage = pair.Source.Code
-	c.TargetLanguage = pair.Target.Code
-	c.ASRCluster = pair.Source.ASRCluster
-	c.TTSVoiceType = pair.Target.TTSVoice
-	return nil
+	return c.NormalizeTranslationConfig()
 }
 
 func (c *AppConfig) ApplyRTCRuntimeOverride(runtime string) {
@@ -219,7 +201,23 @@ func (c *AppConfig) TranslationPair() (translation.Pair, error) {
 	return c.ResolveTranslationPair("", "")
 }
 
+func (c *AppConfig) NormalizeTranslationConfig() error {
+	pair, err := c.TranslationPair()
+	if err != nil {
+		return err
+	}
+
+	c.applyTranslationPair(pair)
+	return nil
+}
+
 func (c *AppConfig) ResolveTranslationPair(sourceLang string, targetLang string) (translation.Pair, error) {
+	sourceLang, targetLang = c.effectiveLanguagePair(sourceLang, targetLang)
+
+	return translation.ResolvePair(sourceLang, targetLang)
+}
+
+func (c *AppConfig) effectiveLanguagePair(sourceLang string, targetLang string) (string, string) {
 	sourceLang = strings.TrimSpace(sourceLang)
 	if sourceLang == "" {
 		sourceLang = strings.TrimSpace(c.SourceLanguage)
@@ -236,5 +234,12 @@ func (c *AppConfig) ResolveTranslationPair(sourceLang string, targetLang string)
 		targetLang = translation.DefaultTargetLanguage
 	}
 
-	return translation.ResolvePair(sourceLang, targetLang)
+	return sourceLang, targetLang
+}
+
+func (c *AppConfig) applyTranslationPair(pair translation.Pair) {
+	c.SourceLanguage = pair.Source.Code
+	c.TargetLanguage = pair.Target.Code
+	c.ASRCluster = pair.Source.ASRCluster
+	c.TTSVoiceType = pair.Target.TTSVoice
 }

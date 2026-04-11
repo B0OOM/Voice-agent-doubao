@@ -7,6 +7,7 @@
 
 - [设计文档](./docs/设计文档.md)
 - [使用文档](./docs/使用文档.md)
+- [后端详细代码走读](./docs/后端详细代码走读.md)
 
 ## 项目结构
 
@@ -14,9 +15,9 @@
 voice-agent/
 ├─ backend/                  # Gin + Go 后端
 │  ├─ internal/
-│  │  ├─ config/             # 配置加载与安全配置输出
+│  │  ├─ config/             # 配置加载、语言归一化与安全配置输出
 │  │  ├─ cli/                # CLI 命令解析与启动入口
-│  │  ├─ httpapi/            # HTTP 路由与错误响应
+│  │  ├─ httpapi/            # HTTP 路由、任务流程编排与错误响应
 │  │  ├─ logging/            # 敏感信息脱敏
 │  │  ├─ model/              # 接口与事件模型
 │  │  ├─ nativertc/          # Linux / Windows RTC helper 管理与 TLV 解析

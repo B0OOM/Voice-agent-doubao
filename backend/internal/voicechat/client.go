@@ -163,56 +163,76 @@ func BuildStartVoiceChatRequest(cfg *config.AppConfig, taskID string) (StartVoic
 	}
 
 	return StartVoiceChatRequest{
-		AppID:  cfg.RTCAppID,
-		RoomID: cfg.RoomID,
-		TaskID: taskID,
-		AgentConfig: StartVoiceChatAgent{
-			TargetUserID:                    []string{cfg.UserID},
-			WelcomeMessage:                  translation.WelcomeMessage(pair),
-			UserID:                          cfg.AIUserID,
-			EnableConversationStateCallback: true,
-		},
-		Config: StartVoiceChatSettings{
-			ASRConfig: ASRConfig{
-				Provider: "volcano",
-				VADConfig: VADConfig{
-					SilenceTime: cfg.ASRSilenceTimeMS,
-					AIVAD:       cfg.ASRAIVAD,
-				},
-				ProviderParams: ASRProviderParams{
-					Mode:        cfg.ASRMode,
-					AppID:       cfg.ASRAppID,
-					AccessToken: cfg.ASRAccessToken,
-					Cluster:     pair.Source.ASRCluster,
-				},
-			},
-			TTSConfig: TTSConfig{
-				Provider: "volcano",
-				ProviderParams: TTSProviderParams{
-					App: TTSAppConfig{
-						AppID:   cfg.TTSAppID,
-						Token:   cfg.TTSAccessToken,
-						Cluster: cfg.TTSCluster,
-					},
-					Audio: TTSAudioConfig{
-						VoiceType:   pair.Target.TTSVoice,
-						SpeedRatio:  1,
-						PitchRatio:  1,
-						VolumeRatio: 1,
-					},
-				},
-			},
-			LLMConfig: LLMConfig{
-				Mode:       "ArkV3",
-				EndPointID: cfg.LLMEndpointID,
-				SystemMessages: []string{
-					translation.SystemPrompt(pair),
-				},
-				HistoryLength: cfg.LLMHistoryLength,
-			},
-			InterruptMode: 0,
-		},
+		AppID:       cfg.RTCAppID,
+		RoomID:      cfg.RoomID,
+		TaskID:      taskID,
+		AgentConfig: buildAgentConfig(cfg, pair),
+		Config:      buildStartVoiceChatSettings(cfg, pair),
 	}, nil
+}
+
+func buildAgentConfig(cfg *config.AppConfig, pair translation.Pair) StartVoiceChatAgent {
+	return StartVoiceChatAgent{
+		TargetUserID:                    []string{cfg.UserID},
+		WelcomeMessage:                  translation.WelcomeMessage(pair),
+		UserID:                          cfg.AIUserID,
+		EnableConversationStateCallback: true,
+	}
+}
+
+func buildStartVoiceChatSettings(cfg *config.AppConfig, pair translation.Pair) StartVoiceChatSettings {
+	return StartVoiceChatSettings{
+		ASRConfig:     buildASRConfig(cfg, pair),
+		TTSConfig:     buildTTSConfig(cfg, pair),
+		LLMConfig:     buildLLMConfig(cfg, pair),
+		InterruptMode: 0,
+	}
+}
+
+func buildASRConfig(cfg *config.AppConfig, pair translation.Pair) ASRConfig {
+	return ASRConfig{
+		Provider: "volcano",
+		VADConfig: VADConfig{
+			SilenceTime: cfg.ASRSilenceTimeMS,
+			AIVAD:       cfg.ASRAIVAD,
+		},
+		ProviderParams: ASRProviderParams{
+			Mode:        cfg.ASRMode,
+			AppID:       cfg.ASRAppID,
+			AccessToken: cfg.ASRAccessToken,
+			Cluster:     pair.Source.ASRCluster,
+		},
+	}
+}
+
+func buildTTSConfig(cfg *config.AppConfig, pair translation.Pair) TTSConfig {
+	return TTSConfig{
+		Provider: "volcano",
+		ProviderParams: TTSProviderParams{
+			App: TTSAppConfig{
+				AppID:   cfg.TTSAppID,
+				Token:   cfg.TTSAccessToken,
+				Cluster: cfg.TTSCluster,
+			},
+			Audio: TTSAudioConfig{
+				VoiceType:   pair.Target.TTSVoice,
+				SpeedRatio:  1,
+				PitchRatio:  1,
+				VolumeRatio: 1,
+			},
+		},
+	}
+}
+
+func buildLLMConfig(cfg *config.AppConfig, pair translation.Pair) LLMConfig {
+	return LLMConfig{
+		Mode:       "ArkV3",
+		EndPointID: cfg.LLMEndpointID,
+		SystemMessages: []string{
+			translation.SystemPrompt(pair),
+		},
+		HistoryLength: cfg.LLMHistoryLength,
+	}
 }
 
 func (c *Client) call(ctx context.Context, action string, payload any) ([]byte, error) {

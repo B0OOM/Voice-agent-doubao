@@ -54,6 +54,20 @@ type SessionEnvelope struct {
 	Timestamp int64             `json:"timestamp"`
 }
 
+const (
+	EventKindConv        = "conv"
+	EventKindSubtitle    = "subtitle"
+	EventKindTranslation = "translation"
+
+	EventPhasePartial = "partial"
+	EventPhaseFinal   = "final"
+	EventPhaseError   = "error"
+
+	SessionTypeSnapshot = "snapshot"
+	SessionTypeState    = "state"
+	SessionTypeEvent    = "event"
+)
+
 func NewTranslationState() TranslationState {
 	return TranslationState{
 		MicVAD:         -1,
@@ -64,78 +78,105 @@ func NewTranslationState() TranslationState {
 }
 
 func ApplyNormalizedEvent(state *TranslationState, event NormalizedEvent) {
-	if event.Kind == "conv" {
+	switch event.Kind {
+	case EventKindConv:
 		AppendLog(state, convLevel(event.Phase), event.Text, "")
-		return
-	}
-
-	if event.Kind == "subtitle" {
-		applyTranscript(event, transcriptTarget{
-			getPartial: func() string {
-				return state.PartialSubtitle
-			},
-			getPartialSegmentID: func() string {
-				return state.PartialSubtitleSegmentID
-			},
-			setPartial: func(value string, segmentID string) {
-				state.PartialSubtitle = value
-				state.PartialSubtitleSegmentID = segmentID
-			},
-			list: &state.FinalSubtitles,
-		})
-
-		if event.Phase == "final" && state.PartialTranslation != "" && !hasSegment(state.Translations, event.SegmentID) {
-			state.Translations = append(state.Translations, TranscriptLine{
-				SegmentID: fallbackSegmentID(event.SegmentID, event.Timestamp),
-				Text:      state.PartialTranslation,
-				Seq:       event.Seq,
-			})
-			state.PartialTranslation = ""
-			state.PartialTranslationSegmentID = ""
-		}
-		return
-	}
-
-	if event.Kind == "translation" {
-		applyTranscript(event, transcriptTarget{
-			getPartial: func() string {
-				return state.PartialTranslation
-			},
-			getPartialSegmentID: func() string {
-				return state.PartialTranslationSegmentID
-			},
-			setPartial: func(value string, segmentID string) {
-				state.PartialTranslation = value
-				state.PartialTranslationSegmentID = segmentID
-			},
-			list: &state.Translations,
-		})
+	case EventKindSubtitle:
+		applySubtitleEvent(state, event)
+	case EventKindTranslation:
+		applyTranslationEvent(state, event)
 	}
 }
 
-type transcriptTarget struct {
-	getPartial          func() string
-	getPartialSegmentID func() string
-	setPartial          func(value string, segmentID string)
-	list                *[]TranscriptLine
+type transcriptBuffer struct {
+	partialText      *string
+	partialSegmentID *string
+	lines            *[]TranscriptLine
 }
 
-func applyTranscript(event NormalizedEvent, target transcriptTarget) {
-	if event.Phase == "partial" {
-		target.setPartial(event.Text, event.SegmentID)
+func applySubtitleEvent(state *TranslationState, event NormalizedEvent) {
+	applyTranscriptEvent(event, subtitleBuffer(state))
+	compensateFinalTranslation(state, event)
+}
+
+func applyTranslationEvent(state *TranslationState, event NormalizedEvent) {
+	applyTranscriptEvent(event, translationBuffer(state))
+}
+
+func subtitleBuffer(state *TranslationState) transcriptBuffer {
+	return transcriptBuffer{
+		partialText:      &state.PartialSubtitle,
+		partialSegmentID: &state.PartialSubtitleSegmentID,
+		lines:            &state.FinalSubtitles,
+	}
+}
+
+func translationBuffer(state *TranslationState) transcriptBuffer {
+	return transcriptBuffer{
+		partialText:      &state.PartialTranslation,
+		partialSegmentID: &state.PartialTranslationSegmentID,
+		lines:            &state.Translations,
+	}
+}
+
+func applyTranscriptEvent(event NormalizedEvent, buffer transcriptBuffer) {
+	if event.Phase == EventPhasePartial {
+		buffer.setPartial(event.Text, event.SegmentID)
 		return
 	}
 
-	if !hasSegment(*target.list, event.SegmentID) {
-		*target.list = append(*target.list, TranscriptLine{
+	if !hasSegment(*buffer.lines, event.SegmentID) {
+		*buffer.lines = append(*buffer.lines, TranscriptLine{
 			SegmentID: fallbackSegmentID(event.SegmentID, event.Timestamp),
 			Text:      event.Text,
 			Seq:       event.Seq,
 		})
 	}
 
-	if target.getPartial() == event.Text || (target.getPartialSegmentID() != "" && target.getPartialSegmentID() == event.SegmentID) {
-		target.setPartial("", "")
+	if buffer.matchesPartial(event) {
+		buffer.clearPartial()
+	}
+}
+
+func compensateFinalTranslation(state *TranslationState, event NormalizedEvent) {
+	if event.Kind != EventKindSubtitle || event.Phase != EventPhaseFinal {
+		return
+	}
+	if state.PartialTranslation == "" || hasSegment(state.Translations, event.SegmentID) {
+		return
+	}
+
+	state.Translations = append(state.Translations, TranscriptLine{
+		SegmentID: fallbackSegmentID(event.SegmentID, event.Timestamp),
+		Text:      state.PartialTranslation,
+		Seq:       event.Seq,
+	})
+	state.PartialTranslation = ""
+	state.PartialTranslationSegmentID = ""
+}
+
+func (b transcriptBuffer) setPartial(text string, segmentID string) {
+	*b.partialText = text
+	*b.partialSegmentID = segmentID
+}
+
+func (b transcriptBuffer) clearPartial() {
+	b.setPartial("", "")
+}
+
+func (b transcriptBuffer) matchesPartial(event NormalizedEvent) bool {
+	return *b.partialText == event.Text || (*b.partialSegmentID != "" && *b.partialSegmentID == event.SegmentID)
+}
+
+func TaskToStartTaskResponse(task TaskStatus) *StartTaskResponse {
+	return &StartTaskResponse{
+		TaskID:         task.TaskID,
+		RoomID:         task.RoomID,
+		UserID:         task.UserID,
+		AIUserID:       task.AIUserID,
+		SourceLanguage: task.SourceLanguage,
+		TargetLanguage: task.TargetLanguage,
+		Status:         task.Status,
 	}
 }
 
@@ -165,7 +206,7 @@ func AppendLog(state *TranslationState, level string, message string, detail str
 }
 
 func convLevel(phase string) string {
-	if phase == "error" {
+	if phase == EventPhaseError {
 		return "error"
 	}
 	return "info"
