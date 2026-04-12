@@ -68,6 +68,7 @@ const (
 	SessionTypeEvent    = "event"
 )
 
+// NewTranslationState 创建一个新的会话状态，并补齐前端依赖的默认值。
 func NewTranslationState() TranslationState {
 	return TranslationState{
 		MicVAD:         -1,
@@ -77,6 +78,7 @@ func NewTranslationState() TranslationState {
 	}
 }
 
+// ApplyNormalizedEvent 把统一事件写入当前会话状态。
 func ApplyNormalizedEvent(state *TranslationState, event NormalizedEvent) {
 	switch event.Kind {
 	case EventKindConv:
@@ -88,56 +90,48 @@ func ApplyNormalizedEvent(state *TranslationState, event NormalizedEvent) {
 	}
 }
 
-type transcriptBuffer struct {
-	partialText      *string
-	partialSegmentID *string
-	lines            *[]TranscriptLine
-}
-
+// applySubtitleEvent 更新原文字幕状态，并在需要时补齐最终译文。
 func applySubtitleEvent(state *TranslationState, event NormalizedEvent) {
-	applyTranscriptEvent(event, subtitleBuffer(state))
+	applyTranscriptEvent(
+		event,
+		&state.PartialSubtitle,
+		&state.PartialSubtitleSegmentID,
+		&state.FinalSubtitles,
+	)
 	compensateFinalTranslation(state, event)
 }
 
+// applyTranslationEvent 更新译文状态。
 func applyTranslationEvent(state *TranslationState, event NormalizedEvent) {
-	applyTranscriptEvent(event, translationBuffer(state))
+	applyTranscriptEvent(
+		event,
+		&state.PartialTranslation,
+		&state.PartialTranslationSegmentID,
+		&state.Translations,
+	)
 }
 
-func subtitleBuffer(state *TranslationState) transcriptBuffer {
-	return transcriptBuffer{
-		partialText:      &state.PartialSubtitle,
-		partialSegmentID: &state.PartialSubtitleSegmentID,
-		lines:            &state.FinalSubtitles,
-	}
-}
-
-func translationBuffer(state *TranslationState) transcriptBuffer {
-	return transcriptBuffer{
-		partialText:      &state.PartialTranslation,
-		partialSegmentID: &state.PartialTranslationSegmentID,
-		lines:            &state.Translations,
-	}
-}
-
-func applyTranscriptEvent(event NormalizedEvent, buffer transcriptBuffer) {
+// applyTranscriptEvent 统一处理 partial/final 文本事件。
+func applyTranscriptEvent(event NormalizedEvent, partialText *string, partialSegmentID *string, lines *[]TranscriptLine) {
 	if event.Phase == EventPhasePartial {
-		buffer.setPartial(event.Text, event.SegmentID)
+		setPartialText(partialText, partialSegmentID, event.Text, event.SegmentID)
 		return
 	}
 
-	if !hasSegment(*buffer.lines, event.SegmentID) {
-		*buffer.lines = append(*buffer.lines, TranscriptLine{
+	if !hasSegment(*lines, event.SegmentID) {
+		*lines = append(*lines, TranscriptLine{
 			SegmentID: fallbackSegmentID(event.SegmentID, event.Timestamp),
 			Text:      event.Text,
 			Seq:       event.Seq,
 		})
 	}
 
-	if buffer.matchesPartial(event) {
-		buffer.clearPartial()
+	if matchesPartialText(*partialText, *partialSegmentID, event) {
+		setPartialText(partialText, partialSegmentID, "", "")
 	}
 }
 
+// compensateFinalTranslation 在原文 final 先到时，用当前译文 partial 补齐最终译文。
 func compensateFinalTranslation(state *TranslationState, event NormalizedEvent) {
 	if event.Kind != EventKindSubtitle || event.Phase != EventPhaseFinal {
 		return
@@ -155,19 +149,18 @@ func compensateFinalTranslation(state *TranslationState, event NormalizedEvent) 
 	state.PartialTranslationSegmentID = ""
 }
 
-func (b transcriptBuffer) setPartial(text string, segmentID string) {
-	*b.partialText = text
-	*b.partialSegmentID = segmentID
+// setPartialText 更新当前 partial 文本和对应分段 ID。
+func setPartialText(partialText *string, partialSegmentID *string, text string, segmentID string) {
+	*partialText = text
+	*partialSegmentID = segmentID
 }
 
-func (b transcriptBuffer) clearPartial() {
-	b.setPartial("", "")
+// matchesPartialText 判断 final 事件是否对应当前 partial。
+func matchesPartialText(partialText string, partialSegmentID string, event NormalizedEvent) bool {
+	return partialText == event.Text || (partialSegmentID != "" && partialSegmentID == event.SegmentID)
 }
 
-func (b transcriptBuffer) matchesPartial(event NormalizedEvent) bool {
-	return *b.partialText == event.Text || (*b.partialSegmentID != "" && *b.partialSegmentID == event.SegmentID)
-}
-
+// TaskToStartTaskResponse 把内部任务状态转换成前端使用的任务信息。
 func TaskToStartTaskResponse(task TaskStatus) *StartTaskResponse {
 	return &StartTaskResponse{
 		TaskID:         task.TaskID,
@@ -180,6 +173,7 @@ func TaskToStartTaskResponse(task TaskStatus) *StartTaskResponse {
 	}
 }
 
+// hasSegment 判断某个分段是否已经写入最终列表，避免重复追加。
 func hasSegment(lines []TranscriptLine, segmentID string) bool {
 	for _, line := range lines {
 		if line.SegmentID == segmentID {
@@ -189,6 +183,7 @@ func hasSegment(lines []TranscriptLine, segmentID string) bool {
 	return false
 }
 
+// AppendLog 往状态里头插一条日志，并限制最大日志数量。
 func AppendLog(state *TranslationState, level string, message string, detail string) {
 	state.Logs = append([]LogEntry{
 		{
@@ -205,6 +200,7 @@ func AppendLog(state *TranslationState, level string, message string, detail str
 	}
 }
 
+// convLevel 把会话状态事件映射成日志等级。
 func convLevel(phase string) string {
 	if phase == EventPhaseError {
 		return "error"
@@ -212,6 +208,7 @@ func convLevel(phase string) string {
 	return "info"
 }
 
+// fallbackSegmentID 在上游缺少 segmentID 时，用时间戳兜底。
 func fallbackSegmentID(segmentID string, timestamp int64) string {
 	if segmentID != "" {
 		return segmentID
@@ -219,6 +216,7 @@ func fallbackSegmentID(segmentID string, timestamp int64) string {
 	return strconv.FormatInt(timestamp, 10)
 }
 
+// NowMillis 返回当前毫秒时间戳。
 func NowMillis() int64 {
 	return time.Now().UnixMilli()
 }

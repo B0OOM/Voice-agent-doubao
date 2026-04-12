@@ -6,6 +6,7 @@ import (
 	"voice-agent-backend/internal/model"
 )
 
+// 管理翻译会话的任务状态存储中心
 type Manager struct {
 	mu    sync.RWMutex
 	tasks map[string]model.TaskStatus

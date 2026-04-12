@@ -19,6 +19,7 @@ type Runtime struct {
 	NativeRTC *nativertc.Manager
 }
 
+// NewRuntime 组装后端运行时依赖，并返回可直接启动的 HTTP 服务。
 func NewRuntime(cfg *config.AppConfig) (*Runtime, error) {
 	cfg = cfg.Clone()
 	if err := cfg.NormalizeTranslationConfig(); err != nil {

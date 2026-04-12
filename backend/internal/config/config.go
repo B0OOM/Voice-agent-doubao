@@ -49,6 +49,7 @@ type appConfigFile struct {
 	NewAPIKey string `json:"newApiKey"`
 }
 
+// Load 按默认候选路径加载配置文件。
 func Load() (*AppConfig, error) {
 	return loadPaths([]string{
 		"config.local.json",
@@ -58,10 +59,12 @@ func Load() (*AppConfig, error) {
 	})
 }
 
+// LoadFromPath 从指定路径加载配置文件。
 func LoadFromPath(path string) (*AppConfig, error) {
 	return loadPaths([]string{path})
 }
 
+// loadPaths 依次尝试多个候选路径，并在读取成功后补齐默认值。
 func loadPaths(paths []string) (*AppConfig, error) {
 	var lastErr error
 	for _, path := range paths {
@@ -84,6 +87,7 @@ func loadPaths(paths []string) (*AppConfig, error) {
 	return nil, fmt.Errorf("config file not found, checked: %s", strings.Join(paths, ", "))
 }
 
+// loadFile 读取并反序列化单个配置文件，同时兼容历史字段名。
 func loadFile(path string) (*AppConfig, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -103,6 +107,7 @@ func loadFile(path string) (*AppConfig, error) {
 	return &cfg, nil
 }
 
+// applyDefaults 为缺失配置补默认值，并刷新语言派生字段。
 func (c *AppConfig) applyDefaults() error {
 	if c.Port == "" {
 		c.Port = "8090"
@@ -147,6 +152,7 @@ func (c *AppConfig) applyDefaults() error {
 	return c.NormalizeTranslationConfig()
 }
 
+// PublicConfig 生成可安全暴露给前端的公开配置。
 func (c *AppConfig) PublicConfig() model.ClientConfig {
 	return model.ClientConfig{
 		RoomID:         c.RoomID,
@@ -157,6 +163,7 @@ func (c *AppConfig) PublicConfig() model.ClientConfig {
 	}
 }
 
+// PortOrDefault 返回当前端口；为空时使用默认端口。
 func (c *AppConfig) PortOrDefault() string {
 	if c.Port == "" {
 		return "8090"
@@ -164,11 +171,13 @@ func (c *AppConfig) PortOrDefault() string {
 	return c.Port
 }
 
+// Clone 复制一份配置，避免运行时覆盖污染原对象。
 func (c *AppConfig) Clone() *AppConfig {
 	copy := *c
 	return &copy
 }
 
+// ApplyOverrides 应用命令行或请求里的运行时覆盖项。
 func (c *AppConfig) ApplyOverrides(port string, silenceTimeMS int, aiVAD *bool, sourceLang string, targetLang string) error {
 	if strings.TrimSpace(port) != "" {
 		c.Port = strings.TrimSpace(port)
@@ -189,6 +198,7 @@ func (c *AppConfig) ApplyOverrides(port string, silenceTimeMS int, aiVAD *bool, 
 	return c.NormalizeTranslationConfig()
 }
 
+// ApplyRTCRuntimeOverride 单独覆盖 helper 运行平台。
 func (c *AppConfig) ApplyRTCRuntimeOverride(runtime string) {
 	runtime = strings.ToLower(strings.TrimSpace(runtime))
 	if runtime == "" {
@@ -197,10 +207,12 @@ func (c *AppConfig) ApplyRTCRuntimeOverride(runtime string) {
 	c.RTCRuntime = runtime
 }
 
+// TranslationPair 基于当前配置解析出规范化后的语言方向。
 func (c *AppConfig) TranslationPair() (translation.Pair, error) {
 	return c.ResolveTranslationPair("", "")
 }
 
+// NormalizeTranslationConfig 统一完成语言别名归一化、合法性校验和派生字段回写。
 func (c *AppConfig) NormalizeTranslationConfig() error {
 	pair, err := c.TranslationPair()
 	if err != nil {
@@ -211,12 +223,14 @@ func (c *AppConfig) NormalizeTranslationConfig() error {
 	return nil
 }
 
+// ResolveTranslationPair 结合入参与当前配置，解析出真实生效的语言方向。
 func (c *AppConfig) ResolveTranslationPair(sourceLang string, targetLang string) (translation.Pair, error) {
 	sourceLang, targetLang = c.effectiveLanguagePair(sourceLang, targetLang)
 
 	return translation.ResolvePair(sourceLang, targetLang)
 }
 
+// effectiveLanguagePair 按“入参 -> 当前配置 -> 默认值”的顺序选择语言方向。
 func (c *AppConfig) effectiveLanguagePair(sourceLang string, targetLang string) (string, string) {
 	sourceLang = strings.TrimSpace(sourceLang)
 	if sourceLang == "" {
@@ -237,6 +251,7 @@ func (c *AppConfig) effectiveLanguagePair(sourceLang string, targetLang string) 
 	return sourceLang, targetLang
 }
 
+// applyTranslationPair 把解析完成的语言对回写到配置及派生字段中。
 func (c *AppConfig) applyTranslationPair(pair translation.Pair) {
 	c.SourceLanguage = pair.Source.Code
 	c.TargetLanguage = pair.Target.Code

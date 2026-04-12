@@ -33,6 +33,7 @@ type APIError struct {
 	Body       string `json:"body"`
 }
 
+// Error 返回更适合直接打印的 OpenAPI 错误信息。
 func (e *APIError) Error() string {
 	return fmt.Sprintf("%s failed with status %d: %s", e.Action, e.StatusCode, e.Message)
 }
@@ -123,6 +124,7 @@ type StopVoiceChatRequest struct {
 	TaskID string `json:"TaskId"`
 }
 
+// NewClient 根据全局配置创建火山 OpenAPI 客户端。
 func NewClient(cfg *config.AppConfig) *Client {
 	return &Client{
 		httpClient: &http.Client{
@@ -139,6 +141,7 @@ func NewClient(cfg *config.AppConfig) *Client {
 	}
 }
 
+// Start 调用 StartVoiceChat，启动一场实时翻译任务。
 func (c *Client) Start(ctx context.Context, cfg *config.AppConfig, taskID string) ([]byte, error) {
 	req, err := BuildStartVoiceChatRequest(cfg, taskID)
 	if err != nil {
@@ -147,6 +150,7 @@ func (c *Client) Start(ctx context.Context, cfg *config.AppConfig, taskID string
 	return c.call(ctx, "StartVoiceChat", req)
 }
 
+// Stop 调用 StopVoiceChat，停止指定任务。
 func (c *Client) Stop(ctx context.Context, cfg *config.AppConfig, taskID string) ([]byte, error) {
 	req := StopVoiceChatRequest{
 		AppID:  cfg.RTCAppID,
@@ -156,6 +160,7 @@ func (c *Client) Stop(ctx context.Context, cfg *config.AppConfig, taskID string)
 	return c.call(ctx, "StopVoiceChat", req)
 }
 
+// BuildStartVoiceChatRequest 组装启动实时翻译任务所需的完整请求体。
 func BuildStartVoiceChatRequest(cfg *config.AppConfig, taskID string) (StartVoiceChatRequest, error) {
 	pair, err := cfg.TranslationPair()
 	if err != nil {
@@ -167,10 +172,16 @@ func BuildStartVoiceChatRequest(cfg *config.AppConfig, taskID string) (StartVoic
 		RoomID:      cfg.RoomID,
 		TaskID:      taskID,
 		AgentConfig: buildAgentConfig(cfg, pair),
-		Config:      buildStartVoiceChatSettings(cfg, pair),
+		Config: StartVoiceChatSettings{
+			ASRConfig:     buildASRConfig(cfg, pair),
+			TTSConfig:     buildTTSConfig(cfg, pair),
+			LLMConfig:     buildLLMConfig(cfg, pair),
+			InterruptMode: 0,
+		},
 	}, nil
 }
 
+// buildAgentConfig 生成 AI 代理自身的房间配置。
 func buildAgentConfig(cfg *config.AppConfig, pair translation.Pair) StartVoiceChatAgent {
 	return StartVoiceChatAgent{
 		TargetUserID:                    []string{cfg.UserID},
@@ -180,15 +191,7 @@ func buildAgentConfig(cfg *config.AppConfig, pair translation.Pair) StartVoiceCh
 	}
 }
 
-func buildStartVoiceChatSettings(cfg *config.AppConfig, pair translation.Pair) StartVoiceChatSettings {
-	return StartVoiceChatSettings{
-		ASRConfig:     buildASRConfig(cfg, pair),
-		TTSConfig:     buildTTSConfig(cfg, pair),
-		LLMConfig:     buildLLMConfig(cfg, pair),
-		InterruptMode: 0,
-	}
-}
-
+// buildASRConfig 根据源语言和 VAD 配置生成 ASR 设置。
 func buildASRConfig(cfg *config.AppConfig, pair translation.Pair) ASRConfig {
 	return ASRConfig{
 		Provider: "volcano",
@@ -205,6 +208,7 @@ func buildASRConfig(cfg *config.AppConfig, pair translation.Pair) ASRConfig {
 	}
 }
 
+// buildTTSConfig 根据目标语言生成 TTS 设置。
 func buildTTSConfig(cfg *config.AppConfig, pair translation.Pair) TTSConfig {
 	return TTSConfig{
 		Provider: "volcano",
@@ -224,6 +228,7 @@ func buildTTSConfig(cfg *config.AppConfig, pair translation.Pair) TTSConfig {
 	}
 }
 
+// buildLLMConfig 生成翻译模型使用的系统提示和上下文长度。
 func buildLLMConfig(cfg *config.AppConfig, pair translation.Pair) LLMConfig {
 	return LLMConfig{
 		Mode:       "ArkV3",
@@ -235,6 +240,7 @@ func buildLLMConfig(cfg *config.AppConfig, pair translation.Pair) LLMConfig {
 	}
 }
 
+// call 统一处理火山 OpenAPI 的签名、请求、日志和错误转换。
 func (c *Client) call(ctx context.Context, action string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {

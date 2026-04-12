@@ -39,6 +39,7 @@ type voiceChatClient interface {
 	Stop(ctx context.Context, cfg *config.AppConfig, taskID string) ([]byte, error)
 }
 
+// NewRouter 组装后端 HTTP 路由，并把运行时依赖注入到 handler 中。
 func NewRouter(cfg *config.AppConfig, tasks *task.Manager, sessions *session.Manager, client voiceChatClient, nativeRTC *nativertc.Manager) *gin.Engine {
 	server := &Server{
 		config:    cfg,
@@ -65,6 +66,7 @@ func NewRouter(cfg *config.AppConfig, tasks *task.Manager, sessions *session.Man
 	return router
 }
 
+// corsMiddleware 为开发环境补上最基本的跨域响应头。
 func corsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
@@ -80,14 +82,17 @@ func corsMiddleware() gin.HandlerFunc {
 	}
 }
 
+// health 返回最小健康检查结果。
 func (s *Server) health(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
+// clientConfig 返回前端可见的公开配置。
 func (s *Server) clientConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, s.config.PublicConfig())
 }
 
+// startVoiceChat 负责一次完整的启动流程：校验参数、准备配置、启动 RTC、调用 OpenAPI、广播任务状态。
 func (s *Server) startVoiceChat(c *gin.Context) {
 	var request model.StartTaskRequest
 	if err := bindOptionalJSON(c, &request); err != nil {
@@ -101,9 +106,11 @@ func (s *Server) startVoiceChat(c *gin.Context) {
 		return
 	}
 
-	if err := s.startNativeRTC(plan.runtimeConfig, plan.status.TaskID); err != nil {
-		handleNativeRTCStartError(c, err)
-		return
+	if s.nativeRTC != nil {
+		if err := s.nativeRTC.Start(plan.runtimeConfig, plan.status.TaskID); err != nil {
+			handleNativeRTCStartError(c, err)
+			return
+		}
 	}
 
 	if _, err := s.voiceChat.Start(c.Request.Context(), plan.runtimeConfig, plan.status.TaskID); err != nil {
@@ -120,6 +127,7 @@ func (s *Server) startVoiceChat(c *gin.Context) {
 	c.JSON(http.StatusOK, startTaskResponse(plan.status))
 }
 
+// stopVoiceChat 负责一次完整的停止流程：停止 RTC、停止 OpenAPI 任务、广播最终状态并清理内存任务。
 func (s *Server) stopVoiceChat(c *gin.Context) {
 	var request model.StopTaskRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
@@ -133,7 +141,10 @@ func (s *Server) stopVoiceChat(c *gin.Context) {
 		return
 	}
 
-	nativeErr := s.stopNativeRTC(request.TaskID)
+	var nativeErr error
+	if s.nativeRTC != nil {
+		nativeErr = s.nativeRTC.Stop(request.TaskID)
+	}
 
 	if _, err := s.voiceChat.Stop(c.Request.Context(), s.config, request.TaskID); err != nil {
 		handleVoiceChatError(c, err)
@@ -151,6 +162,7 @@ func (s *Server) stopVoiceChat(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"taskId": request.TaskID, "status": "stopped"})
 }
 
+// streamVoiceChat 建立 SSE 长连接，把会话状态持续推送给页面或终端。
 func (s *Server) streamVoiceChat(c *gin.Context) {
 	if s.sessions == nil {
 		writeError(c, http.StatusServiceUnavailable, "session streaming unavailable", nil)
@@ -192,6 +204,7 @@ func (s *Server) streamVoiceChat(c *gin.Context) {
 	}
 }
 
+// prepareStartTask 基于基础配置和本次语言覆盖，生成运行时配置与任务状态。
 func (s *Server) prepareStartTask(request model.StartTaskRequest) (startTaskPlan, error) {
 	runtimeConfig := s.config.Clone()
 	if err := runtimeConfig.ApplyOverrides("", 0, nil, request.SourceLanguage, request.TargetLanguage); err != nil {
@@ -205,20 +218,7 @@ func (s *Server) prepareStartTask(request model.StartTaskRequest) (startTaskPlan
 	}, nil
 }
 
-func (s *Server) startNativeRTC(cfg *config.AppConfig, taskID string) error {
-	if s.nativeRTC == nil {
-		return nil
-	}
-	return s.nativeRTC.Start(cfg, taskID)
-}
-
-func (s *Server) stopNativeRTC(taskID string) error {
-	if s.nativeRTC == nil {
-		return nil
-	}
-	return s.nativeRTC.Stop(taskID)
-}
-
+// publishTaskStarted 把任务启动事件写入会话层，供 SSE 订阅者消费。
 func (s *Server) publishTaskStarted(status model.TaskStatus) {
 	if s.sessions == nil {
 		return
@@ -226,6 +226,7 @@ func (s *Server) publishTaskStarted(status model.TaskStatus) {
 	s.sessions.PublishTask("task.started", status)
 }
 
+// publishTaskStopped 把任务停止事件写入会话层，并清理对应的聚合状态。
 func (s *Server) publishTaskStopped(status model.TaskStatus) {
 	if s.sessions == nil {
 		return
@@ -234,6 +235,7 @@ func (s *Server) publishTaskStopped(status model.TaskStatus) {
 	s.sessions.DeleteTask(status.TaskID)
 }
 
+// bindOptionalJSON 支持“请求体可以为空”的 JSON 绑定。
 func bindOptionalJSON(c *gin.Context, target any) error {
 	if c.Request.Body == nil {
 		return nil
@@ -251,6 +253,7 @@ func bindOptionalJSON(c *gin.Context, target any) error {
 	return c.ShouldBindJSON(target)
 }
 
+// handleNativeRTCStartError 统一处理 helper 启动失败时的 HTTP 响应。
 func handleNativeRTCStartError(c *gin.Context, err error) {
 	if errors.Is(err, nativertc.ErrSessionBusy) {
 		writeError(c, http.StatusConflict, "native rtc session already running", err.Error())
@@ -259,6 +262,7 @@ func handleNativeRTCStartError(c *gin.Context, err error) {
 	writeError(c, http.StatusBadGateway, "start native rtc failed", err.Error())
 }
 
+// handleVoiceChatError 把 OpenAPI 错误转换成调用方更容易理解的响应体。
 func handleVoiceChatError(c *gin.Context, err error) {
 	var apiErr *voicechat.APIError
 	if errors.As(err, &apiErr) {
@@ -272,6 +276,7 @@ func handleVoiceChatError(c *gin.Context, err error) {
 	writeError(c, http.StatusBadGateway, "voice chat request failed", err.Error())
 }
 
+// newRunningTaskStatus 用运行时配置创建一个处于 running 状态的任务对象。
 func newRunningTaskStatus(taskID string, cfg *config.AppConfig) model.TaskStatus {
 	return model.TaskStatus{
 		TaskID:         taskID,
@@ -284,6 +289,7 @@ func newRunningTaskStatus(taskID string, cfg *config.AppConfig) model.TaskStatus
 	}
 }
 
+// startTaskResponse 把内部任务状态转换成启动接口响应。
 func startTaskResponse(status model.TaskStatus) model.StartTaskResponse {
 	return model.StartTaskResponse{
 		TaskID:         status.TaskID,
@@ -296,6 +302,7 @@ func startTaskResponse(status model.TaskStatus) model.StartTaskResponse {
 	}
 }
 
+// writeError 保持错误响应格式一致。
 func writeError(c *gin.Context, statusCode int, message string, detail any) {
 	c.JSON(statusCode, model.ErrorResponse{
 		Error:  message,
@@ -303,6 +310,7 @@ func writeError(c *gin.Context, statusCode int, message string, detail any) {
 	})
 }
 
+// matchesTask 判断某条 SSE 消息是否属于指定任务。
 func matchesTask(envelope model.SessionEnvelope, taskID string) bool {
 	if envelope.Task != nil && envelope.Task.TaskID == taskID {
 		return true
@@ -316,6 +324,7 @@ func matchesTask(envelope model.SessionEnvelope, taskID string) bool {
 	return false
 }
 
+// serveFrontend 在存在前端构建产物时顺手托管静态页面。
 func serveFrontend(router *gin.Engine) {
 	distDir, ok := resolveFrontendDist()
 	if !ok {
@@ -345,6 +354,7 @@ func serveFrontend(router *gin.Engine) {
 	})
 }
 
+// resolveFrontendDist 在几个常见位置里查找前端 dist 目录。
 func resolveFrontendDist() (string, bool) {
 	candidates := []string{
 		filepath.Join("..", "frontend", "dist"),

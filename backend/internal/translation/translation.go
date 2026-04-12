@@ -69,6 +69,7 @@ func SupportedLanguageCodes() []string {
 	return []string{"zh", "en", "ja", "es"}
 }
 
+// ResolveLanguage 将用户输入语言代码标准化并验证
 func ResolveLanguage(raw string) (Language, error) {
 	normalized := normalizeCode(raw)
 	canonical, ok := aliases[normalized]
@@ -88,6 +89,7 @@ func ResolveLanguage(raw string) (Language, error) {
 	return language, nil
 }
 
+// ResolvePair 验证语言并构建 Pair 结构体
 func ResolvePair(sourceRaw string, targetRaw string) (Pair, error) {
 	source, err := ResolveLanguage(sourceRaw)
 	if err != nil {
