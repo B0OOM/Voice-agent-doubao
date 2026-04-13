@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"voice-agent-backend/internal/model"
 	"voice-agent-backend/internal/translation"
 )
+
+const defaultASRSilenceTimeMS = 1200
 
 type AppConfig struct {
 	Port              string `json:"port"`
@@ -146,21 +147,10 @@ func (c *AppConfig) applyDefaults() error {
 		c.LLMHistoryLength = 3
 	}
 	if c.ASRSilenceTimeMS == 0 {
-		c.ASRSilenceTimeMS = 800
+		c.ASRSilenceTimeMS = defaultASRSilenceTimeMS
 	}
 
 	return c.NormalizeTranslationConfig()
-}
-
-// PublicConfig 生成可安全暴露给前端的公开配置。
-func (c *AppConfig) PublicConfig() model.ClientConfig {
-	return model.ClientConfig{
-		RoomID:         c.RoomID,
-		UserID:         c.UserID,
-		AIUserID:       c.AIUserID,
-		SourceLanguage: c.SourceLanguage,
-		TargetLanguage: c.TargetLanguage,
-	}
 }
 
 // PortOrDefault 返回当前端口；为空时使用默认端口。

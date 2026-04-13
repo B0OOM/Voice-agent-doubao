@@ -50,21 +50,23 @@ func normalizeBinaryMessage(message []byte, taskID string, senderUserID string, 
 				continue
 			}
 
-			for _, item := range payload.Data {
+			for index, item := range payload.Data {
 				text := strings.TrimSpace(item.Text)
 				if text == "" {
 					continue
 				}
 
-				segmentID := segmentID(item.Paragraph, item.Sequence, timestamp)
+				segmentID := segmentID(item.Paragraph, item.Sequence, timestamp, index)
 				phase := "partial"
 				if item.Definite {
 					phase = "final"
 				}
+				translationText := strings.TrimSpace(item.Translation)
+				itemKind := inferKind(item, translationText)
 
 				normalized = append(normalized, model.NormalizedEvent{
 					TaskID:       taskID,
-					Kind:         inferKind(item),
+					Kind:         itemKind,
 					Phase:        phase,
 					Text:         text,
 					SegmentID:    segmentID,
@@ -74,7 +76,6 @@ func normalizeBinaryMessage(message []byte, taskID string, senderUserID string, 
 					Language:     strings.TrimSpace(item.Language),
 				})
 
-				translationText := strings.TrimSpace(item.Translation)
 				if translationText == "" {
 					continue
 				}
@@ -169,15 +170,19 @@ func parseTLV(buffer []byte) []tlvPacket {
 	return packets
 }
 
-func inferKind(item subtitleItem) string {
+func inferKind(item subtitleItem, translationText string) string {
+	if translationText != "" {
+		return model.EventKindSubtitle
+	}
+
 	language := strings.ToLower(strings.TrimSpace(item.Language))
 	if strings.HasPrefix(language, "zh") {
-		return "translation"
+		return model.EventKindTranslation
 	}
 	if item.Mode == 1 && language != "" && !strings.HasPrefix(language, "en") {
-		return "translation"
+		return model.EventKindTranslation
 	}
-	return "subtitle"
+	return model.EventKindSubtitle
 }
 
 func looksLikeError(code string, description string) bool {
@@ -187,7 +192,7 @@ func looksLikeError(code string, description string) bool {
 	return strings.Contains(strings.ToLower(description), "error")
 }
 
-func segmentID(paragraph any, sequence int, timestamp int64) string {
+func segmentID(paragraph any, sequence int, timestamp int64, index int) string {
 	switch value := paragraph.(type) {
 	case string:
 		value = strings.TrimSpace(value)
@@ -202,7 +207,7 @@ func segmentID(paragraph any, sequence int, timestamp int64) string {
 		return strconv.Itoa(sequence)
 	}
 
-	return strconv.FormatInt(timestamp, 10)
+	return strconv.FormatInt(timestamp, 10) + "-" + strconv.Itoa(index)
 }
 
 func toString(value any) string {

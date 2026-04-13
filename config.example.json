@@ -19,7 +19,7 @@
   "asrAccessToken": "your-asr-access-token",
   "asrApiKey": "optional-new-asr-api-key",
   "asrFileEndpoint": "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
-  "asrSilenceTimeMs": 800,
+  "asrSilenceTimeMs": 1200,
   "asrAIVAD": false,
   "ttsAppId": "your-tts-app-id",
   "ttsAccessToken": "your-tts-access-token",

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,44 +50,19 @@ func NewRouter(cfg *config.AppConfig, tasks *task.Manager, sessions *session.Man
 	router := gin.New()
 	router.Use(gin.Logger())
 	router.Use(gin.Recovery())
-	router.Use(corsMiddleware())
 
 	api := router.Group("/api")
 	api.GET("/health", server.health)
-	api.GET("/config", server.clientConfig)
 	api.POST("/voice-chat/start", server.startVoiceChat)
 	api.POST("/voice-chat/stop", server.stopVoiceChat)
 	api.GET("/voice-chat/stream", server.streamVoiceChat)
 
-	serveFrontend(router)
-
 	return router
-}
-
-// corsMiddleware 为开发环境补上最基本的跨域响应头。
-func corsMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-
-		if c.Request.Method == http.MethodOptions {
-			c.AbortWithStatus(http.StatusNoContent)
-			return
-		}
-
-		c.Next()
-	}
 }
 
 // health 返回最小健康检查结果。
 func (s *Server) health(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
-}
-
-// clientConfig 返回前端可见的公开配置。
-func (s *Server) clientConfig(c *gin.Context) {
-	c.JSON(http.StatusOK, s.config.PublicConfig())
 }
 
 // startVoiceChat 负责一次完整的启动流程：校验参数、准备配置、启动 RTC、调用 OpenAPI、广播任务状态。
@@ -162,7 +135,7 @@ func (s *Server) stopVoiceChat(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"taskId": request.TaskID, "status": "stopped"})
 }
 
-// streamVoiceChat 建立 SSE 长连接，把会话状态持续推送给页面或终端。
+// streamVoiceChat 建立 SSE 长连接，把会话状态持续推送给订阅端。
 func (s *Server) streamVoiceChat(c *gin.Context) {
 	if s.sessions == nil {
 		writeError(c, http.StatusServiceUnavailable, "session streaming unavailable", nil)
@@ -322,51 +295,4 @@ func matchesTask(envelope model.SessionEnvelope, taskID string) bool {
 		return true
 	}
 	return false
-}
-
-// serveFrontend 在存在前端构建产物时顺手托管静态页面。
-func serveFrontend(router *gin.Engine) {
-	distDir, ok := resolveFrontendDist()
-	if !ok {
-		return
-	}
-
-	assetsDir := filepath.Join(distDir, "assets")
-	if _, err := os.Stat(assetsDir); err == nil {
-		router.Static("/assets", assetsDir)
-	}
-
-	indexPath := filepath.Join(distDir, "index.html")
-	router.GET("/", func(c *gin.Context) {
-		c.File(indexPath)
-	})
-
-	router.NoRoute(func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
-			c.JSON(http.StatusNotFound, model.ErrorResponse{Error: "not found"})
-			return
-		}
-		if c.Request.Method != http.MethodGet {
-			c.JSON(http.StatusNotFound, model.ErrorResponse{Error: "not found"})
-			return
-		}
-		c.File(indexPath)
-	})
-}
-
-// resolveFrontendDist 在几个常见位置里查找前端 dist 目录。
-func resolveFrontendDist() (string, bool) {
-	candidates := []string{
-		filepath.Join("..", "frontend", "dist"),
-		filepath.Join("frontend", "dist"),
-	}
-
-	for _, candidate := range candidates {
-		indexPath := filepath.Join(candidate, "index.html")
-		if _, err := os.Stat(indexPath); err == nil {
-			return candidate, true
-		}
-	}
-
-	return "", false
 }

@@ -1,11 +1,13 @@
 package cli
 
 import (
-	"net/url"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"voice-agent-backend/internal/model"
 	"voice-agent-backend/internal/transcript"
 )
 
@@ -95,28 +97,133 @@ func TestNewRuntimeFlagSetUsesExpectedDefaults(t *testing.T) {
 	}
 }
 
-func TestBuildBrowserURLAddsFullViewOutsideTerminalMode(t *testing.T) {
-	webURL, err := url.Parse(buildBrowserURL("http://127.0.0.1:8090", streamOptions{
-		ui:     "web",
-		source: "en",
-		target: "zh",
-	}))
-	if err != nil {
-		t.Fatalf("parse web url: %v", err)
+func TestTerminalRendererDoesNotRepeatUnchangedPartialAfterLogUpdate(t *testing.T) {
+	renderer := newTerminalRenderer()
+	renderer.targetLanguage = "en"
+
+	output := captureStdout(t, func() {
+		state := &model.TranslationState{
+			Logs: []model.LogEntry{
+				{ID: "log-1", Level: "error", Message: "boom"},
+			},
+			PartialTranslation: "same partial",
+		}
+
+		renderer.renderState(state)
+		renderer.renderState(state)
+	})
+
+	if count := strings.Count(output, "英文译文> same partial"); count != 1 {
+		t.Fatalf("expected unchanged partial to be printed once, got %d output=%q", count, output)
 	}
-	if webURL.Query().Get("view") != "full" {
-		t.Fatalf("expected web mode to use full view, got %q", webURL.Query().Get("view"))
+}
+
+func TestTerminalRendererPrintsUpdatedFinalTranslationForSameSegment(t *testing.T) {
+	renderer := newTerminalRenderer()
+	renderer.targetLanguage = "en"
+
+	output := captureStdout(t, func() {
+		renderer.renderState(&model.TranslationState{
+			Translations: []model.TranscriptLine{
+				{SegmentID: "seg-1", Text: "streaming respo"},
+			},
+		})
+		renderer.renderState(&model.TranslationState{
+			Translations: []model.TranscriptLine{
+				{SegmentID: "seg-1", Text: "streaming response"},
+			},
+		})
+	})
+
+	if !strings.Contains(output, "英文译文# streaming respo") {
+		t.Fatalf("expected first final translation to be printed, output=%q", output)
+	}
+	if !strings.Contains(output, "英文译文# streaming response") {
+		t.Fatalf("expected corrected final translation to be printed, output=%q", output)
+	}
+}
+
+func TestTerminalRendererClipsLongLiveLineWithinWidthLimit(t *testing.T) {
+	renderer := newTerminalRenderer()
+	renderer.sourceLanguage = "zh"
+	renderer.targetLanguage = "en"
+	renderer.liveLineMaxWidth = 32
+
+	line := renderer.liveLineText(&model.TranslationState{
+		PartialSubtitle:             "这是一个很长很长的中文实时字幕片段，用来验证终端裁剪逻辑。",
+		PartialSubtitleSegmentID:    "seg-1",
+		PartialTranslation:          "This is a very long streaming translation used to test terminal clipping.",
+		PartialTranslationSegmentID: "seg-1",
+	})
+
+	if width := displayWidth(line); width > renderer.liveLineMaxWidth {
+		t.Fatalf("expected clipped live line width <= %d, got %d line=%q", renderer.liveLineMaxWidth, width, line)
+	}
+	if !strings.Contains(line, "...") {
+		t.Fatalf("expected clipped live line to contain ellipsis, line=%q", line)
+	}
+}
+
+func TestTerminalRendererSkipsMismatchedPartialTranslation(t *testing.T) {
+	renderer := newTerminalRenderer()
+	renderer.sourceLanguage = "zh"
+	renderer.targetLanguage = "ja"
+	renderer.liveLineMaxWidth = 80
+
+	line := renderer.liveLineText(&model.TranslationState{
+		PartialSubtitle:             "新的中文原文",
+		PartialSubtitleSegmentID:    "seg-new",
+		PartialTranslation:          "古い翻訳",
+		PartialTranslationSegmentID: "seg-old",
+	})
+
+	if !strings.Contains(line, "中文原文> 新的中文原文") {
+		t.Fatalf("expected subtitle partial to remain visible, line=%q", line)
+	}
+	if strings.Contains(line, "古い翻訳") {
+		t.Fatalf("expected stale translation partial to be hidden, line=%q", line)
+	}
+}
+
+func TestTerminalRendererHidesSubtitlePartialAfterFinalPrinted(t *testing.T) {
+	renderer := newTerminalRenderer()
+	renderer.sourceLanguage = "zh"
+	renderer.targetLanguage = "en"
+
+	line := renderer.liveLineText(&model.TranslationState{
+		PartialSubtitle:          "same subtitle partial",
+		PartialSubtitleSegmentID: "seg-1",
+		FinalSubtitles: []model.TranscriptLine{
+			{SegmentID: "seg-1", Text: "same subtitle final"},
+		},
+	})
+
+	if line != "" {
+		t.Fatalf("expected subtitle partial to be hidden after final exists, line=%q", line)
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	originalStdout := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create stdout pipe: %v", err)
 	}
 
-	terminalURL, err := url.Parse(buildBrowserURL("http://127.0.0.1:8090", streamOptions{
-		ui:     "terminal",
-		source: "en",
-		target: "zh",
-	}))
+	os.Stdout = writer
+	defer func() {
+		os.Stdout = originalStdout
+	}()
+
+	fn()
+
+	_ = writer.Close()
+	output, err := io.ReadAll(reader)
+	_ = reader.Close()
 	if err != nil {
-		t.Fatalf("parse terminal url: %v", err)
+		t.Fatalf("read captured stdout: %v", err)
 	}
-	if terminalURL.Query().Get("view") != "" {
-		t.Fatalf("expected terminal mode to omit view, got %q", terminalURL.Query().Get("view"))
-	}
+	return string(output)
 }

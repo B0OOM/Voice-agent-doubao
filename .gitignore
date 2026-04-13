@@ -1,6 +1,4 @@
 config.local.json
-frontend/dist
-frontend/node_modules
 backend/tmp
 backend/*.exe
 backend/native/rtc_helper/rtc_helper.exe

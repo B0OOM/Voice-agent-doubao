@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"net"
 	"net/http"
 	"net/url"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
@@ -21,14 +19,7 @@ import (
 	"voice-agent-backend/internal/model"
 )
 
-type streamOptions struct {
-	ui       string
-	autoOpen bool
-	source   string
-	target   string
-}
-
-func runInteractiveStream(cfg *config.AppConfig, options streamOptions) error {
+func runInteractiveStream(cfg *config.AppConfig, source string, target string) error {
 	runtimeInstance, err := app.NewRuntime(cfg)
 	if err != nil {
 		return err
@@ -37,9 +28,15 @@ func runInteractiveStream(cfg *config.AppConfig, options streamOptions) error {
 	ctx, cancel := signalContext()
 	defer cancel()
 
+	listener, err := net.Listen("tcp", runtimeInstance.Server.Addr)
+	if err != nil {
+		_ = shutdownRuntime(runtimeInstance)
+		return fmt.Errorf("listen on %s failed: %w", runtimeInstance.Server.Addr, err)
+	}
+
 	serverErrors := make(chan error, 1)
 	go func() {
-		err := runtimeInstance.Server.ListenAndServe()
+		err := runtimeInstance.Server.Serve(listener)
 		if err == nil || errors.Is(err, http.ErrServerClosed) {
 			return
 		}
@@ -47,46 +44,34 @@ func runInteractiveStream(cfg *config.AppConfig, options streamOptions) error {
 	}()
 
 	baseURL := "http://127.0.0.1:" + cfg.PortOrDefault()
-	if err := waitForServer(ctx, baseURL+"/api/health"); err != nil {
+	if err := waitForServer(ctx, baseURL+"/api/health", serverErrors); err != nil {
+		_ = shutdownRuntime(runtimeInstance)
 		return err
 	}
 
-	task, err := startTask(baseURL, options.source, options.target)
+	task, err := startTask(baseURL, source, target)
 	if err != nil {
 		_ = shutdownRuntime(runtimeInstance)
 		return err
 	}
 	activeTaskID := task.TaskID
 
-	if options.ui == "web" || options.ui == "both" {
-		browserURL := buildBrowserURL(baseURL, options)
-		log.Printf("browser session url: %s", browserURL)
-		if options.autoOpen {
-			if err := openBrowser(browserURL); err != nil {
-				log.Printf("open browser failed: %v", err)
-				log.Printf("open this URL manually: %s", browserURL)
-			}
-		}
+	renderer := newTerminalRenderer()
+	streamURL := baseURL + "/api/voice-chat/stream?taskId=" + url.QueryEscape(activeTaskID)
+	taskID, err := renderer.Run(ctx, streamURL)
+	if taskID != "" {
+		activeTaskID = taskID
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		_ = shutdownRuntime(runtimeInstance)
+		return err
 	}
 
-	if options.ui == "terminal" || options.ui == "both" {
-		renderer := newTerminalRenderer()
-		streamURL := baseURL + "/api/voice-chat/stream?taskId=" + url.QueryEscape(activeTaskID)
-		taskID, err := renderer.Run(ctx, streamURL)
-		if taskID != "" {
-			activeTaskID = taskID
-		}
-		if err != nil && !errors.Is(err, context.Canceled) {
-			_ = shutdownRuntime(runtimeInstance)
-			return err
-		}
-	} else {
-		select {
-		case <-ctx.Done():
-		case err := <-serverErrors:
-			_ = shutdownRuntime(runtimeInstance)
-			return err
-		}
+	select {
+	case err := <-serverErrors:
+		_ = shutdownRuntime(runtimeInstance)
+		return err
+	default:
 	}
 
 	if activeTaskID != "" {
@@ -96,20 +81,16 @@ func runInteractiveStream(cfg *config.AppConfig, options streamOptions) error {
 	return shutdownRuntime(runtimeInstance)
 }
 
-func buildBrowserURL(baseURL string, options streamOptions) string {
-	query := url.Values{}
-	query.Set("sourceLang", options.source)
-	query.Set("targetLang", options.target)
-	if options.ui != "terminal" {
-		query.Set("view", "full")
-	}
-	return baseURL + "/?" + query.Encode()
-}
-
-func waitForServer(ctx context.Context, healthURL string) error {
+func waitForServer(ctx context.Context, healthURL string, serverErrors <-chan error) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-serverErrors:
+			return err
+		default:
+		}
+
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 		if err != nil {
 			return err
@@ -125,8 +106,16 @@ func waitForServer(ctx context.Context, healthURL string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-serverErrors:
+			return err
 		case <-time.After(300 * time.Millisecond):
 		}
+	}
+
+	select {
+	case err := <-serverErrors:
+		return err
+	default:
 	}
 
 	return fmt.Errorf("backend did not become healthy in time")
@@ -136,17 +125,6 @@ func shutdownRuntime(runtimeInstance *app.Runtime) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return runtimeInstance.Server.Shutdown(ctx)
-}
-
-func openBrowser(targetURL string) error {
-	switch runtime.GOOS {
-	case "windows":
-		return exec.Command("cmd", "/c", "start", "", targetURL).Start()
-	case "darwin":
-		return exec.Command("open", targetURL).Start()
-	default:
-		return exec.Command("xdg-open", targetURL).Start()
-	}
 }
 
 func stopTask(baseURL string, taskID string) error {
@@ -205,23 +183,26 @@ type terminalRenderer struct {
 	lastTaskID                 string
 	lastPartialSubtitle        string
 	lastPartialTranslation     string
+	lastPartialSubtitleID      string
+	lastPartialTranslationID   string
 	lastRTCConnected           bool
 	hasPrintedRTCState         bool
 	sourceLanguage             string
 	targetLanguage             string
 	printedTaskID              string
-	printedSubtitleSegments    map[string]struct{}
-	printedTranslationSegments map[string]struct{}
+	printedSubtitleSegments    map[string]string
+	printedTranslationSegments map[string]string
 	printedLogIDs              map[string]struct{}
 	lastLiveLine               string
 	lastLiveLineWidth          int
 	liveLineVisible            bool
+	liveLineMaxWidth           int
 }
 
 func newTerminalRenderer() *terminalRenderer {
 	return &terminalRenderer{
-		printedSubtitleSegments:    make(map[string]struct{}),
-		printedTranslationSegments: make(map[string]struct{}),
+		printedSubtitleSegments:    make(map[string]string),
+		printedTranslationSegments: make(map[string]string),
 		printedLogIDs:              make(map[string]struct{}),
 	}
 }
@@ -329,27 +310,20 @@ func (r *terminalRenderer) renderState(state *model.TranslationState) {
 			fmt.Println("[rtc] disconnected")
 		}
 	}
-	if state.PartialSubtitle != "" && state.PartialSubtitle != r.lastPartialSubtitle {
-		r.lastPartialSubtitle = state.PartialSubtitle
-	}
-	if state.PartialTranslation != "" && state.PartialTranslation != r.lastPartialTranslation {
-		r.lastPartialTranslation = state.PartialTranslation
-	}
-	r.renderLiveLine(state)
 	for _, line := range state.FinalSubtitles {
-		if _, ok := r.printedSubtitleSegments[line.SegmentID]; ok {
+		if printedText, ok := r.printedSubtitleSegments[line.SegmentID]; ok && printedText == line.Text {
 			continue
 		}
 		r.finishLiveLine()
-		r.printedSubtitleSegments[line.SegmentID] = struct{}{}
+		r.printedSubtitleSegments[line.SegmentID] = line.Text
 		fmt.Printf("%s# %s\n", transcriptLabelZh(r.sourceLanguage, "原文"), line.Text)
 	}
 	for _, line := range state.Translations {
-		if _, ok := r.printedTranslationSegments[line.SegmentID]; ok {
+		if printedText, ok := r.printedTranslationSegments[line.SegmentID]; ok && printedText == line.Text {
 			continue
 		}
 		r.finishLiveLine()
-		r.printedTranslationSegments[line.SegmentID] = struct{}{}
+		r.printedTranslationSegments[line.SegmentID] = line.Text
 		fmt.Printf("%s# %s\n", translationLabelZh(r.targetLanguage, "译文"), line.Text)
 	}
 	for _, item := range state.Logs {
@@ -370,8 +344,22 @@ func (r *terminalRenderer) renderState(state *model.TranslationState) {
 	if state.PartialSubtitle == "" && state.PartialTranslation == "" {
 		r.lastPartialSubtitle = ""
 		r.lastPartialTranslation = ""
+		r.lastPartialSubtitleID = ""
+		r.lastPartialTranslationID = ""
 		r.clearLiveLine()
+		return
 	}
+	if state.PartialSubtitle == r.lastPartialSubtitle &&
+		state.PartialTranslation == r.lastPartialTranslation &&
+		state.PartialSubtitleSegmentID == r.lastPartialSubtitleID &&
+		state.PartialTranslationSegmentID == r.lastPartialTranslationID {
+		return
+	}
+	r.lastPartialSubtitle = state.PartialSubtitle
+	r.lastPartialTranslation = state.PartialTranslation
+	r.lastPartialSubtitleID = state.PartialSubtitleSegmentID
+	r.lastPartialTranslationID = state.PartialTranslationSegmentID
+	r.renderLiveLine(state)
 }
 
 func shortTaskID(taskID string) string {
@@ -382,20 +370,11 @@ func shortTaskID(taskID string) string {
 }
 
 func (r *terminalRenderer) renderLiveLine(state *model.TranslationState) {
-	parts := make([]string, 0, 2)
-	if state.PartialSubtitle != "" {
-		parts = append(parts, transcriptLabelZh(r.sourceLanguage, "原文")+"> "+state.PartialSubtitle)
-	}
-	if state.PartialTranslation != "" {
-		parts = append(parts, translationLabelZh(r.targetLanguage, "译文")+"> "+state.PartialTranslation)
-	}
-
-	if len(parts) == 0 {
+	line := r.liveLineText(state)
+	if line == "" {
 		r.clearLiveLine()
 		return
 	}
-
-	line := strings.Join(parts, " | ")
 	if line == r.lastLiveLine && r.liveLineVisible {
 		return
 	}
@@ -410,6 +389,85 @@ func (r *terminalRenderer) renderLiveLine(state *model.TranslationState) {
 	r.lastLiveLine = line
 	r.lastLiveLineWidth = width
 	r.liveLineVisible = true
+}
+
+func (r *terminalRenderer) liveLineText(state *model.TranslationState) string {
+	parts := r.liveLineParts(state)
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) == 1 {
+		return clipMiddleDisplayWidth(parts[0], r.liveLineWidthLimit())
+	}
+
+	separator := " | "
+	separatorWidth := displayWidth(separator)
+	limit := r.liveLineWidthLimit()
+	if limit <= separatorWidth {
+		return clipMiddleDisplayWidth(strings.Join(parts, separator), limit)
+	}
+
+	leftBudget := (limit - separatorWidth) / 2
+	rightBudget := limit - separatorWidth - leftBudget
+	return clipMiddleDisplayWidth(parts[0], leftBudget) + separator + clipMiddleDisplayWidth(parts[1], rightBudget)
+}
+
+func (r *terminalRenderer) liveLineParts(state *model.TranslationState) []string {
+	parts := make([]string, 0, 2)
+	showSubtitle := shouldShowTerminalPartial(state.PartialSubtitle, state.PartialSubtitleSegmentID, state.FinalSubtitles)
+	if showSubtitle {
+		parts = append(parts, transcriptLabelZh(r.sourceLanguage, "原文")+"> "+state.PartialSubtitle)
+	}
+
+	showTranslation := shouldShowTerminalPartial(state.PartialTranslation, state.PartialTranslationSegmentID, state.Translations)
+	if showTranslation {
+		sameSegment := !showSubtitle ||
+			state.PartialSubtitle == "" ||
+			state.PartialSubtitleSegmentID == "" ||
+			state.PartialSubtitleSegmentID == state.PartialTranslationSegmentID
+		if sameSegment {
+			parts = append(parts, translationLabelZh(r.targetLanguage, "译文")+"> "+state.PartialTranslation)
+		}
+	}
+
+	return parts
+}
+
+func (r *terminalRenderer) liveLineWidthLimit() int {
+	if r.liveLineMaxWidth > 0 {
+		return r.liveLineMaxWidth
+	}
+	return 72
+}
+
+func shouldShowTerminalPartial(partialText string, partialSegmentID string, finals []model.TranscriptLine) bool {
+	partialText = strings.TrimSpace(partialText)
+	if partialText == "" {
+		return false
+	}
+
+	for _, line := range finals {
+		if partialSegmentID != "" && line.SegmentID == partialSegmentID {
+			return false
+		}
+		if finalCoversPartial(line.Text, partialText) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func finalCoversPartial(finalText string, partialText string) bool {
+	finalText = strings.TrimSpace(finalText)
+	partialText = strings.TrimSpace(partialText)
+	if finalText == "" || partialText == "" {
+		return false
+	}
+	if finalText == partialText {
+		return true
+	}
+	return strings.HasPrefix(finalText, partialText) || strings.HasPrefix(partialText, finalText)
 }
 
 func (r *terminalRenderer) finishLiveLine() {
@@ -444,6 +502,85 @@ func displayWidth(value string) int {
 		width += 2
 	}
 	return width
+}
+
+func clipMiddleDisplayWidth(value string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if displayWidth(value) <= maxWidth {
+		return value
+	}
+
+	const ellipsis = "..."
+	if maxWidth <= displayWidth(ellipsis) {
+		return takePrefixByDisplayWidth(value, maxWidth)
+	}
+
+	remaining := maxWidth - displayWidth(ellipsis)
+	headWidth := remaining / 2
+	tailWidth := remaining - headWidth
+	return takePrefixByDisplayWidth(value, headWidth) + ellipsis + takeSuffixByDisplayWidth(value, tailWidth)
+}
+
+func takePrefixByDisplayWidth(value string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+
+	width := 0
+	var builder strings.Builder
+	for _, r := range value {
+		runeWidth := 1
+		if r > 127 {
+			runeWidth = 2
+		}
+		if width+runeWidth > maxWidth {
+			break
+		}
+		builder.WriteRune(r)
+		width += runeWidth
+	}
+	return builder.String()
+}
+
+func takeSuffixByDisplayWidth(value string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+
+	type runePart struct {
+		value string
+		width int
+	}
+
+	parts := make([]runePart, 0, len(value))
+	for _, r := range value {
+		partWidth := 1
+		if r > 127 {
+			partWidth = 2
+		}
+		parts = append(parts, runePart{
+			value: string(r),
+			width: partWidth,
+		})
+	}
+
+	width := 0
+	selected := make([]string, 0, len(parts))
+	for index := len(parts) - 1; index >= 0; index-- {
+		if width+parts[index].width > maxWidth {
+			break
+		}
+		selected = append(selected, parts[index].value)
+		width += parts[index].width
+	}
+
+	var builder strings.Builder
+	for index := len(selected) - 1; index >= 0; index-- {
+		builder.WriteString(selected[index])
+	}
+	return builder.String()
 }
 
 func transcriptLabelZh(code string, fallback string) string {

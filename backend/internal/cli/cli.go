@@ -62,8 +62,6 @@ func Run(args []string) error {
 
 func runStream(args []string) error {
 	flags, runtimeFlags := newRuntimeFlagSet("stream", defaultSourceLang, defaultTargetLang)
-	ui := flags.String("ui", "terminal", "UI mode: terminal, web, both")
-	noOpen := flags.Bool("no-open", false, "Do not open the browser automatically")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -79,23 +77,14 @@ func runStream(args []string) error {
 	}
 
 	log.Printf(
-		"starting stream session on :%s (source=%s, target=%s, ui=%s, aivad=%t, silence=%dms)",
+		"starting terminal stream session on :%s (source=%s, target=%s, aivad=%t, silence=%dms)",
 		cfg.PortOrDefault(),
 		pair.Source.Code,
 		pair.Target.Code,
-		*ui,
 		cfg.ASRAIVAD,
 		cfg.ASRSilenceTimeMS,
 	)
-	if !isSupportedUI(*ui) {
-		return fmt.Errorf("invalid --ui value %q, use terminal, web, or both", *ui)
-	}
-	return runInteractiveStream(cfg, streamOptions{
-		ui:       *ui,
-		autoOpen: !*noOpen,
-		source:   pair.Source.Code,
-		target:   pair.Target.Code,
-	})
+	return runInteractiveStream(cfg, pair.Source.Code, pair.Target.Code)
 }
 
 func runServe(args []string) error {
@@ -300,29 +289,19 @@ func parseOptionalBool(raw string) (*bool, error) {
 func printUsage(output io.Writer) {
 	fmt.Fprintln(output, "mini-tmk-agent commands:")
 	fmt.Fprintln(output, "  serve        Start the backend server only")
-	fmt.Fprintln(output, "  stream       Start an interactive session and launch web/terminal UI")
+	fmt.Fprintln(output, "  stream       Start an interactive terminal session")
 	fmt.Fprintln(output, "  transcript   Transcribe a local audio file into a local output file")
 	fmt.Fprintln(output, "  show-config  Print the effective runtime config without secrets")
 	fmt.Fprintln(output, "")
 	fmt.Fprintln(output, "Examples:")
 	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent")
 	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent serve --source-lang zh --target-lang en")
-	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent stream --source-lang zh --target-lang en --ui terminal")
+	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent stream --source-lang zh --target-lang en")
 	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent transcript --file demo.wav --output demo.txt")
-	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent stream --source-lang ja --target-lang es --ui web")
 	fmt.Fprintln(output, "  go run ./cmd/mini-tmk-agent show-config --source-lang ja --target-lang es")
 	fmt.Fprintln(output, "")
 	fmt.Fprintln(output, "Supported languages:")
 	fmt.Fprintln(output, "  zh, en, ja, es")
-}
-
-func isSupportedUI(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "terminal", "web", "both":
-		return true
-	default:
-		return false
-	}
 }
 
 func signalContext() (context.Context, context.CancelFunc) {

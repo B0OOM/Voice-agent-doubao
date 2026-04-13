@@ -55,13 +55,12 @@ Ubuntu 基础依赖已安装完成。
 
 后续还需要你手动准备：
 1. Go 1.25.x
-2. Node.js 20+（仅 Web 前端需要）
-3. Linux 版 VolcEngine RTC SDK
-4. 项目根目录下的 config.local.json
-5. 火山侧的 RTC / OpenAPI / ASR / TTS / LLM 凭证
+2. Linux 版 VolcEngine RTC SDK
+3. 项目根目录下的 config.local.json
+4. 火山侧的 RTC / OpenAPI / ASR / TTS / LLM 凭证
 
 说明：
-- 这个脚本只负责系统层依赖，不会替你安装 Go / Node，也不会下载 RTC SDK。
+- 这个脚本只负责系统层依赖，不会替你安装 Go，也不会下载 RTC SDK。
 - 如果这台 Ubuntu 没有麦克风或音频服务，后续即使代码改好，实时采集仍然可能失败。
 
 EOF

@@ -8,6 +8,7 @@ import (
 	"voice-agent-backend/internal/model"
 )
 
+// Manager 会话状态管理器
 type Manager struct {
 	mu          sync.RWMutex
 	states      map[string]*model.TranslationState
@@ -200,6 +201,20 @@ func cloneState(state model.TranslationState) model.TranslationState {
 	copy.FinalSubtitles = append([]model.TranscriptLine{}, state.FinalSubtitles...)
 	copy.Translations = append([]model.TranscriptLine{}, state.Translations...)
 	copy.Logs = append([]model.LogEntry{}, state.Logs...)
+	copy.PendingSubtitleTexts = cloneStringMap(state.PendingSubtitleTexts)
+	copy.PendingTranslationTexts = cloneStringMap(state.PendingTranslationTexts)
+	return copy
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return map[string]string{}
+	}
+
+	copy := make(map[string]string, len(source))
+	for key, value := range source {
+		copy[key] = value
+	}
 	return copy
 }
 

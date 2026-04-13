@@ -6,23 +6,6 @@ import (
 	"testing"
 )
 
-func TestPublicConfigDoesNotExposeSecrets(t *testing.T) {
-	cfg := &AppConfig{
-		RTCAppKey:        "rtc-app-key",
-		OpenAPIAccessKey: "ak",
-		OpenAPISecretKey: "sk",
-		RoomID:           "room-1",
-		UserID:           "user-1",
-		AIUserID:         "ai-1",
-	}
-
-	public := cfg.PublicConfig()
-
-	if public.RoomID != "room-1" || public.UserID != "user-1" || public.AIUserID != "ai-1" {
-		t.Fatalf("unexpected public config payload: %+v", public)
-	}
-}
-
 func TestLoadFileAcceptsLegacyNewAPIKeyField(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "config.json")
@@ -58,6 +41,9 @@ func TestApplyDefaultsSetsRTCRuntimeAuto(t *testing.T) {
 
 	if cfg.RTCRuntime != "auto" {
 		t.Fatalf("expected rtc runtime default auto, got %q", cfg.RTCRuntime)
+	}
+	if cfg.ASRSilenceTimeMS != defaultASRSilenceTimeMS {
+		t.Fatalf("expected default ASR silence time %d, got %d", defaultASRSilenceTimeMS, cfg.ASRSilenceTimeMS)
 	}
 }
 
